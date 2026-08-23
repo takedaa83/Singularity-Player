@@ -86,7 +86,7 @@ export const UpdateManager: React.FC = () => {
       try {
         const downloadUrl =
           status?.releaseDownloadUrl ||
-          'https://github.com/takedaa83/Singularity-Player/releases/latest/download/Singularity.Player.Setup.2.0.2.exe';
+          'https://github.com/takedaa83/Singularity-Player/releases/latest/download/Singularity.Player.Setup.2.0.3.exe';
 
         await (window as any).electronAPI.downloadAndInstallUpdate(downloadUrl);
         setApplyStep('Download complete! Closing app and applying update...');
@@ -240,7 +240,7 @@ export const UpdateManager: React.FC = () => {
             Installed Version
           </Typography>
           <Typography sx={{ color: '#fff', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
-            v{status?.currentVersion || '2.0.2'}
+            v{status?.currentVersion || '2.0.3'}
             {status?.currentCommit && (
               <Typography component="span" sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.78rem', ml: 0.8, fontFamily: 'monospace' }}>
                 ({status.currentCommit})
@@ -254,7 +254,7 @@ export const UpdateManager: React.FC = () => {
             Latest Remote
           </Typography>
           <Typography sx={{ color: status?.updateAvailable ? '#ff6b8b' : '#34d399', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
-            v{status?.latestVersion || '2.0.2'}
+            v{status?.latestVersion || '2.0.3'}
             {status?.latestCommit && (
               <Typography component="span" sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.78rem', ml: 0.8, fontFamily: 'monospace' }}>
                 ({status.latestCommit})
