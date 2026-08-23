@@ -14,6 +14,7 @@ import { initDB } from '../../lib/db';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton';
 import { formatDuration } from '../../utils/formatDuration';
 import { TrackContextMenu } from '../ui/TrackContextMenu';
+import { AddToPlaylistModal } from '../library/AddToPlaylistModal';
 
 interface WikipediaSummary {
   extract?: string;
@@ -75,6 +76,7 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
   const addToQueue = usePlayerStore(state => state.addToQueue);
   
   const [contextMenuPosition, setContextMenuPosition] = useState<{ top: number; left: number } | null>(null);
+  const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const navigate = useNavigate();
   const { toast } = useToast();
   
@@ -217,6 +219,7 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
         anchorPosition={contextMenuPosition}
         onClose={() => setContextMenuPosition(null)}
         onPlay={handlePlayClick}
+        onAddToPlaylist={() => setShowAddToPlaylist(true)}
         onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
         onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
         onToggleFavorite={handleFavoriteClick}
@@ -232,6 +235,14 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
         onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
         isFavorite={liked}
       />
+
+      {showAddToPlaylist && (
+        <AddToPlaylistModal
+          isOpen={showAddToPlaylist}
+          onClose={() => setShowAddToPlaylist(false)}
+          tracks={[track]}
+        />
+      )}
     </>
   );
 };

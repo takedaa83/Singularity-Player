@@ -68,6 +68,10 @@ export interface Playlist {
   // Customization
   color?: string;
   icon?: string;
+  // Sharing & Visibility
+  isPublic?: boolean;          // true = public 🌐, false = private 🔒 (default: false)
+  shareCode?: string;         // Unique share identifier / import token
+  author?: string;            // Creator username or handle
 }
 
 export interface SmartPlaylistRule {

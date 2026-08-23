@@ -55,6 +55,7 @@ import { PlaylistGenerator, VibeType, VIBE_CONFIGS } from '../../services/playli
 import { useDownloadStore } from '../../stores/downloadStore';
 import { useBatchStore } from '../../stores/batchStore';
 import { TrackContextMenu } from '../ui/TrackContextMenu';
+import { AddToPlaylistModal } from '../library/AddToPlaylistModal';
 import { useAudioEngine } from '../../hooks/useAudioEngine';
 import { AudioVisualizer } from '../player/AudioVisualizer';
 
@@ -169,6 +170,7 @@ export const TrackScrollRowItem: React.FC<{
   const { toggleFavorite } = useLibraryDB();
   const { toast } = useToast();
   const [contextMenuPosition, setContextMenuPosition] = React.useState<{ top: number; left: number } | null>(null);
+  const [showAddToPlaylist, setShowAddToPlaylist] = React.useState(false);
 
   const isActive = currentTrack?.id === track.id;
   const liked = favorites?.includes(track.id) || false;
@@ -296,18 +298,19 @@ export const TrackScrollRowItem: React.FC<{
           width: 180,
           p: `${tokens.spacing.md}px`,
           borderRadius: `${tokens.radius.xl}px`,
-          bgcolor: tokens.colors.surface,
+          background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.85) 0%, rgba(10, 11, 15, 0.92) 100%)',
           border: 'none',
+          borderTop: '1px solid rgba(255, 255, 255, 0.05)',
           cursor: 'pointer',
           textAlign: 'left',
-          boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-          transition: 'all 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.03)',
+          transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
           position: 'relative',
           overflow: 'hidden',
           '&:hover': {
-            bgcolor: tokens.colors.surfaceVariant,
-            transform: 'translateY(-4px)',
-            boxShadow: '0 8px 20px rgba(0,0,0,0.12)',
+            background: 'linear-gradient(180deg, rgba(18, 20, 28, 0.9) 0%, rgba(14, 15, 20, 0.95) 100%)',
+            transform: 'translateY(-6px)',
+            boxShadow: '0 16px 40px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
             '& .play-overlay': { opacity: 1, transform: 'scale(1) translateY(0)' },
             '& .track-cover-img': { transform: 'scale(1.05)' },
           },
@@ -448,6 +451,7 @@ export const TrackScrollRowItem: React.FC<{
         anchorPosition={contextMenuPosition}
         onClose={() => setContextMenuPosition(null)}
         onPlay={() => onPlay(track)}
+        onAddToPlaylist={() => setShowAddToPlaylist(true)}
         onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
         onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
         onToggleFavorite={handleFavoriteClick}
@@ -468,6 +472,14 @@ export const TrackScrollRowItem: React.FC<{
         isFavorite={liked}
         onCreateSimilarPlaylist={handleCreateSimilarPlaylist}
       />
+
+      {showAddToPlaylist && (
+        <AddToPlaylistModal
+          isOpen={showAddToPlaylist}
+          onClose={() => setShowAddToPlaylist(false)}
+          tracks={[track]}
+        />
+      )}
     </motion.div>
   );
 });
@@ -540,6 +552,13 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
   const isCurrentlyActive = isCurrentPlaying && isPlaying;
 
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number } | null>(null);
+  const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const favorites = usePlayerStore((s) => s.favorites);
+  const { toggleFavorite } = useLibraryDB();
+  const { toast } = useToast();
+  const navigate = useNavigate();
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -564,19 +583,23 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
           display: 'flex',
           alignItems: 'center',
           height: 64,
-          bgcolor: tokens.colors.surface,
-          borderRadius: '12px',
+          background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.01) 100%)',
+          borderRadius: '14px',
           overflow: 'hidden',
           cursor: 'pointer',
-          transition: 'all 0.25s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+          transition: 'all 0.35s cubic-bezier(0.22, 0.61, 0.36, 1)',
           position: 'relative',
-          border: isCurrentlyActive ? '1px solid rgba(var(--primary-rgb), 0.6)' : '1px solid var(--border-subtle)',
-          boxShadow: isCurrentlyActive ? '0 0 20px rgba(var(--primary-rgb), 0.25)' : 'none',
+          borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+          borderLeft: '1px solid rgba(255, 255, 255, 0.03)',
+          borderRight: '1px solid rgba(255, 255, 255, 0.03)',
+          borderBottom: '1px solid rgba(255, 255, 255, 0.02)',
+          boxShadow: isCurrentlyActive
+            ? `0 0 24px rgba(var(--primary-rgb), 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.04)`
+            : 'inset 0 1px 0 rgba(255, 255, 255, 0.04)',
           '&:hover': {
-            bgcolor: 'var(--surface-hover)',
+            background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 100%)',
             transform: 'translateY(-2px)',
-            border: '1px solid var(--border-strong)',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
             '& .quick-play-btn': {
               opacity: 1,
               transform: 'scale(1)',
@@ -725,6 +748,26 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
             track={item.track}
             anchorPosition={{ top: contextMenu.mouseY, left: contextMenu.mouseX }}
             onClose={() => setContextMenu(null)}
+            onPlay={() => handlePlayQuickItem(item)}
+            onAddToPlaylist={() => setShowAddToPlaylist(true)}
+            onAddToQueue={() => { addToQueue(item.track); toast('Added to queue', 'info'); }}
+            onPlayNext={() => { playNext(item.track); toast('Will play next', 'info'); }}
+            onToggleFavorite={async () => {
+              const liked = favorites?.includes(item.track.id) || false;
+              await toggleFavorite(item.track.id);
+              toast(liked ? 'Removed from favorites' : 'Added to favorites', 'success');
+            }}
+            onGoToArtist={() => navigate(`/artist/${encodeURIComponent(item.track.artist)}`)}
+            onGoToAlbum={() => navigate(`/album/${encodeURIComponent(item.track.album)}?artist=${encodeURIComponent(item.track.artist)}`)}
+            isFavorite={favorites?.includes(item.track.id) || false}
+          />
+        )}
+
+        {showAddToPlaylist && item.type === 'track' && (
+          <AddToPlaylistModal
+            isOpen={showAddToPlaylist}
+            onClose={() => setShowAddToPlaylist(false)}
+            tracks={[item.track]}
           />
         )}
       </Box>
@@ -863,7 +906,7 @@ const SectionHeader: React.FC<SectionHeaderProps> = ({ title, subtitle, icon, on
           sx={{
             fontWeight: 700,
             color: tokens.colors.textPrimary,
-            letterSpacing: '-0.01em',
+            letterSpacing: '-0.015em',
             lineHeight: 1.2,
           }}
         >
@@ -873,14 +916,26 @@ const SectionHeader: React.FC<SectionHeaderProps> = ({ title, subtitle, icon, on
           <Typography
             variant="caption"
             sx={{
-              color: tokens.colors.textSecondary,
+              color: 'rgba(255, 255, 255, 0.4)',
               display: 'block',
               mt: 0.25,
+              letterSpacing: '0.01em',
             }}
           >
             {subtitle}
           </Typography>
         )}
+        {/* Gradient accent underline bar */}
+        <Box
+          sx={{
+            mt: 0.8,
+            width: 40,
+            height: 2,
+            borderRadius: 1,
+            background: `linear-gradient(90deg, ${tokens.colors.primary}, transparent)`,
+            opacity: 0.6,
+          }}
+        />
       </Box>
     </Box>
     {onSeeAll && (
@@ -888,11 +943,18 @@ const SectionHeader: React.FC<SectionHeaderProps> = ({ title, subtitle, icon, on
         size="small"
         onClick={onSeeAll}
         sx={{
-          color: tokens.colors.textSecondary,
+          color: 'rgba(255, 255, 255, 0.45)',
           fontSize: tokens.typography.caption.size,
           fontWeight: 600,
           textTransform: 'none',
-          '&:hover': { color: tokens.colors.textPrimary },
+          borderRadius: '16px',
+          px: 1.5,
+          py: 0.3,
+          transition: 'all 0.3s cubic-bezier(0.22, 0.61, 0.36, 1)',
+          '&:hover': {
+            color: '#fff',
+            background: 'rgba(255, 255, 255, 0.05)',
+          },
         }}
       >
         See All →
@@ -1532,18 +1594,21 @@ export const HomePage: React.FC<HomePageProps> = ({
             mb: 1,
             zIndex: 1,
             borderRadius: { xs: `${tokens.radius.xl}px`, md: `${tokens.radius['2xl']}px` },
-            background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.01) 100%)',
-            backdropFilter: 'blur(32px) saturate(180%)',
-            WebkitBackdropFilter: 'blur(32px) saturate(180%)',
-            border: '1px solid rgba(255, 255, 255, 0.10)',
-            boxShadow: '0 24px 50px -10px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+            background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.92) 0%, rgba(10, 11, 15, 0.96) 100%)',
+            backdropFilter: 'blur(40px) saturate(150%)',
+            WebkitBackdropFilter: 'blur(40px) saturate(150%)',
+            borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+            borderLeft: '1px solid rgba(255, 255, 255, 0.03)',
+            borderRight: '1px solid rgba(255, 255, 255, 0.03)',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.02)',
+            boxShadow: '0 32px 64px -16px rgba(0, 0, 0, 0.7), 0 16px 32px -8px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04), inset 0 -1px 0 rgba(0, 0, 0, 0.2)',
           }}
         >
           {/* Organic Background Blobs — driven by album art ambient colors */}
           <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-            <div className="gsap-blob absolute w-72 h-72 rounded-full blur-[80px] top-[-20%] left-[10%]" style={{ background: 'var(--ambient-primary, rgba(79, 70, 229, 0.1))', transition: 'background 1.5s ease' }} />
-            <div className="gsap-blob absolute w-80 h-80 rounded-full blur-[100px] bottom-[-20%] right-[15%]" style={{ background: 'var(--ambient-secondary, rgba(147, 51, 234, 0.1))', transition: 'background 1.5s ease' }} />
-            <div className="gsap-blob absolute w-56 h-56 rounded-full blur-[60px] top-[30%] right-[40%]" style={{ background: 'var(--ambient-primary, rgba(236, 72, 153, 0.05))', opacity: 0.6, transition: 'background 1.5s ease' }} />
+            <div className="gsap-blob absolute w-72 h-72 rounded-full blur-[120px] top-[-20%] left-[10%]" style={{ background: 'var(--ambient-primary, rgba(79, 70, 229, 0.04))', transition: 'background 2s ease' }} />
+            <div className="gsap-blob absolute w-80 h-80 rounded-full blur-[140px] bottom-[-20%] right-[15%]" style={{ background: 'var(--ambient-secondary, rgba(147, 51, 234, 0.04))', transition: 'background 2s ease' }} />
+            <div className="gsap-blob absolute w-56 h-56 rounded-full blur-[100px] top-[30%] right-[40%]" style={{ background: 'var(--ambient-primary, rgba(236, 72, 153, 0.02))', opacity: 0.4, transition: 'background 2s ease' }} />
           </div>
 
           {/* Dynamic Parallax Background Artwork Overlay */}
@@ -1616,20 +1681,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                       color: '#fff',
                       fontWeight: 700,
                       fontFamily: tokens.fontFamily,
-                      fontSize: 15,
-                      px: 4,
-                      py: 1.5,
-                      borderRadius: '24px',
+                      fontSize: 14,
+                      px: 3.5,
+                      py: 1.3,
+                      borderRadius: '28px',
                       textTransform: 'none',
-                      boxShadow: `0 4px 20px ${tokens.colors.primary}40`,
-                      animation: 'glow-pulse 3s ease-in-out infinite',
-                      '@keyframes glow-pulse': {
-                        '0%, 100%': { boxShadow: `0 4px 20px ${tokens.colors.primary}40` },
-                        '50%': { boxShadow: `0 6px 28px ${tokens.colors.primary}60` },
-                      },
+                      border: '1px solid rgba(255, 255, 255, 0.1)',
+                      boxShadow: `0 4px 20px ${tokens.colors.primary}30, inset 0 1px 0 rgba(255, 255, 255, 0.12)`,
+                      transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                       '&:hover': {
-                        boxShadow: `0 8px 30px ${tokens.colors.primary}60`,
-                        animation: 'none',
+                        boxShadow: `0 8px 32px ${tokens.colors.primary}45, inset 0 1px 0 rgba(255, 255, 255, 0.15)`,
+                        transform: 'translateY(-1px)',
+                      },
+                      '&:active': {
+                        transform: 'scale(0.98)',
                       }
                     }}
                   >
@@ -1654,14 +1719,15 @@ export const HomePage: React.FC<HomePageProps> = ({
                   borderRadius: `${tokens.radius['2xl']}px`,
                   overflow: 'hidden',
                   position: 'relative',
-                  boxShadow: '0 24px 56px rgba(0,0,0,0.6), 0 8px 20px rgba(0,0,0,0.3)',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  boxShadow: '0 32px 64px rgba(0,0,0,0.6), 0 12px 24px rgba(0,0,0,0.35), inset 0 0 0 1px rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(255,255,255,0.06)',
                   background: tokens.colors.surfaceElevated,
                   cursor: 'pointer',
-                  transition: 'transform 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+                  transition: 'all 0.5s cubic-bezier(0.22, 0.61, 0.36, 1)',
                   '&:hover': {
                     '& .featured-play-overlay': { opacity: 1 },
                     transform: 'scale(1.02)',
+                    boxShadow: '0 40px 80px rgba(0,0,0,0.7), 0 16px 32px rgba(0,0,0,0.4), inset 0 0 0 1px rgba(255,255,255,0.12)',
                   }
                 }}
                 onClick={() => handlePlayTrack(featuredTrack)}
@@ -1718,12 +1784,14 @@ export const HomePage: React.FC<HomePageProps> = ({
                   gap: 0.8,
                   cursor: 'pointer',
                   border: 'none',
-                  transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-                  bgcolor: activeFilter === tab.id ? tokens.colors.primary : 'rgba(255, 255, 255, 0.05)',
-                  color: activeFilter === tab.id ? '#fff' : tokens.colors.textSecondary,
-                  boxShadow: activeFilter === tab.id ? `0 4px 12px ${tokens.colors.primary}40` : 'none',
+                  transition: 'all 0.35s cubic-bezier(0.22, 0.61, 0.36, 1)',
+                  bgcolor: activeFilter === tab.id ? tokens.colors.primary : 'rgba(255, 255, 255, 0.04)',
+                  color: activeFilter === tab.id ? '#fff' : 'rgba(255, 255, 255, 0.5)',
+                  boxShadow: activeFilter === tab.id
+                    ? `0 4px 16px ${tokens.colors.primary}35, inset 0 1px 0 rgba(255, 255, 255, 0.15)`
+                    : 'inset 0 0 0 1px rgba(255, 255, 255, 0.06)',
                   '&:hover': {
-                    bgcolor: activeFilter === tab.id ? tokens.colors.primaryLight : 'rgba(255, 255, 255, 0.1)',
+                    bgcolor: activeFilter === tab.id ? tokens.colors.primaryLight : 'rgba(255, 255, 255, 0.08)',
                     color: '#fff',
                   },
                   '&:active': {
@@ -1767,15 +1835,16 @@ export const HomePage: React.FC<HomePageProps> = ({
                   fontSize: 12,
                   fontWeight: 500,
                   cursor: 'pointer',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  border: '1px solid rgba(255,255,255,0.06)',
                   background: 'rgba(255, 255, 255, 0.02)',
-                  color: tokens.colors.textSecondary,
-                  transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+                  color: 'rgba(255, 255, 255, 0.5)',
+                  transition: 'all 0.35s cubic-bezier(0.22, 0.61, 0.36, 1)',
                   '&:hover': {
-                    background: 'rgba(255, 255, 255, 0.07)',
-                    borderColor: 'rgba(255,255,255,0.15)',
+                    background: 'rgba(255, 255, 255, 0.06)',
+                    borderColor: 'rgba(255,255,255,0.12)',
                     color: '#fff',
                     transform: 'translateY(-1px)',
+                    boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
                   },
                   '&:active': {
                     transform: 'scale(0.97)',
@@ -1981,20 +2050,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                       color: '#fff',
                       position: 'relative',
                       overflow: 'hidden',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-                      transition: 'all 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+                      boxShadow: '0 8px 28px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+                      transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                       '&::before': {
                         content: '""',
                         position: 'absolute',
                         inset: 0,
-                        background: 'linear-gradient(to bottom, rgba(0,0,0,0.05) 0%, rgba(0,0,0,0.4) 100%)',
+                        background: 'linear-gradient(to bottom, rgba(255,255,255,0.04) 0%, rgba(0,0,0,0.05) 30%, rgba(0,0,0,0.45) 100%)',
                         zIndex: 1,
                       },
                       '&:hover': {
-                        transform: 'scale(1.04) translateY(-4px)',
-                        boxShadow: '0 16px 36px rgba(0,0,0,0.3)',
+                        transform: 'scale(1.03) translateY(-4px)',
+                        boxShadow: '0 20px 48px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255, 255, 255, 0.15)',
                         '& .vibe-play-btn': { opacity: 1, transform: 'scale(1) translateY(0)' },
-                        '& .vibe-icon-bg': { transform: 'scale(1.2) rotate(20deg)', opacity: 0.25 },
+                        '& .vibe-icon-bg': { transform: 'scale(1.15) rotate(18deg)', opacity: 0.2 },
                       },
                       '&:active': {
                         transform: 'scale(0.98)',
@@ -2008,10 +2077,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                         position: 'absolute',
                         top: -15,
                         right: -15,
-                        opacity: 0.15,
-                        transform: 'rotate(15deg)',
+                        opacity: 0.12,
+                        transform: 'rotate(12deg)',
                         color: '#fff',
-                        transition: 'all 0.4s ease',
+                        transition: 'all 0.5s cubic-bezier(0.22, 0.61, 0.36, 1)',
                         zIndex: 0,
                       }}
                     >
@@ -2029,9 +2098,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                         width: 42,
                         height: 42,
                         borderRadius: '14px',
-                        bgcolor: 'rgba(255, 255, 255, 0.2)',
-                        backdropFilter: 'blur(8px)',
-                        border: '1px solid rgba(255, 255, 255, 0.15)',
+                        bgcolor: 'rgba(255, 255, 255, 0.15)',
+                        backdropFilter: 'blur(12px)',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 4px 12px rgba(0,0,0,0.2)',
                       }}
                     >
                       {card.icon}
@@ -2160,8 +2230,11 @@ export const HomePage: React.FC<HomePageProps> = ({
                       width: '100%',
                       p: `${tokens.spacing.xl}px`,
                       borderRadius: `${tokens.radius.xl}px`,
-                      bgcolor: tokens.colors.surface,
-                      border: `1px solid ${tokens.colors.surfaceBorder}`,
+                      background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.85) 0%, rgba(10, 11, 15, 0.92) 100%)',
+                      borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+                      borderLeft: '1px solid rgba(255, 255, 255, 0.03)',
+                      borderRight: '1px solid rgba(255, 255, 255, 0.03)',
+                      borderBottom: '1px solid rgba(255, 255, 255, 0.02)',
                       cursor: 'pointer',
                       display: 'flex',
                       flexDirection: 'column',
@@ -2169,14 +2242,15 @@ export const HomePage: React.FC<HomePageProps> = ({
                       gap: `${tokens.spacing.md}px`,
                       position: 'relative',
                       overflow: 'hidden',
-                      transition: 'all 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+                      boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.04)',
+                      transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                       color: tokens.colors.textPrimary,
                       '&:hover': {
                         transform: 'translateY(-4px)',
-                        borderColor: tokens.colors.primary,
-                        boxShadow: `0 8px 24px ${alpha(tokens.colors.primary, 0.12)}`,
+                        boxShadow: `0 16px 40px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06)`,
+                        background: 'linear-gradient(180deg, rgba(18, 20, 28, 0.9) 0%, rgba(14, 15, 20, 0.95) 100%)',
                         '& .action-icon': {
-                          transform: 'scale(1.15) translateY(-2px)',
+                          transform: 'scale(1.12) translateY(-2px)',
                           color: tokens.colors.primaryLight,
                         },
                       },
@@ -2201,7 +2275,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       sx={{
                         color: tokens.colors.primary,
                         display: 'flex',
-                        transition: 'all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)',
+                        transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                       }}
                     >
                       {action.icon}
@@ -2268,25 +2342,25 @@ export const HomePage: React.FC<HomePageProps> = ({
                       display: 'flex',
                       alignItems: 'flex-end',
                       justifyContent: 'flex-start',
-                      boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
-                      transition: 'all 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+                      boxShadow: '0 6px 18px rgba(0,0,0,0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+                      transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                       '&::before': {
                         content: '""',
                         position: 'absolute',
                         inset: 0,
-                        background: 'linear-gradient(to top, rgba(0,0,0,0.4) 0%, rgba(0,0,0,0.02) 100%)',
+                        background: 'linear-gradient(to top, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0.1) 50%, rgba(255,255,255,0.03) 100%)',
                         zIndex: 1,
-                        transition: 'opacity 0.3s ease',
+                        transition: 'opacity 0.4s ease',
                       },
                       '&:hover': {
-                        transform: 'scale(1.04) translateY(-2px)',
-                        boxShadow: '0 10px 24px rgba(0,0,0,0.22)',
+                        transform: 'scale(1.03) translateY(-3px)',
+                        boxShadow: '0 16px 40px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255, 255, 255, 0.15)',
                         '&::before': {
-                          background: 'linear-gradient(to top, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.1) 100%)',
+                          background: 'linear-gradient(to top, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.15) 50%, rgba(255,255,255,0.05) 100%)',
                         },
                         '& .genre-icon-bg': {
-                          transform: 'scale(1.25) rotate(25deg)',
-                          opacity: 0.18,
+                          transform: 'scale(1.2) rotate(22deg)',
+                          opacity: 0.15,
                         },
                         '& .genre-play-btn': {
                           opacity: 1,
@@ -2385,38 +2459,45 @@ export const HomePage: React.FC<HomePageProps> = ({
                 sx={{
                   p: `${tokens.spacing.xl}px`,
                   borderRadius: `${tokens.radius.xl}px`,
-                  bgcolor: tokens.colors.surface,
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                  transition: 'all 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+                  background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.88) 0%, rgba(10, 11, 15, 0.94) 100%)',
+                  borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+                  borderLeft: '1px solid rgba(255, 255, 255, 0.03)',
+                  borderRight: '1px solid rgba(255, 255, 255, 0.03)',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.02)',
+                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.04)',
+                  transition: 'all 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 2,
                   position: 'relative',
                   overflow: 'hidden',
                   '&:hover': {
-                    bgcolor: tokens.colors.surfaceVariant,
+                    background: 'linear-gradient(180deg, rgba(18, 20, 28, 0.9) 0%, rgba(14, 15, 20, 0.96) 100%)',
                     transform: 'translateY(-4px)',
-                    boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+                    boxShadow: '0 16px 40px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
                     '& .stat-icon-container': {
-                      transform: 'scale(1.1)',
+                      transform: 'scale(1.08)',
                     }
                   },
                 }}
               >
-                {/* Icon Container with Gradient Background */}
+                {/* Icon Container with Glass Morphism */}
                 <Box
                   className="stat-icon-container"
                   sx={{
                     width: 48,
                     height: 48,
-                    borderRadius: '12px',
+                    borderRadius: '14px',
                     background: stat.gradient,
+                    backdropFilter: 'blur(12px)',
                     color: stat.color,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     flexShrink: 0,
-                    transition: 'transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+                    border: '1px solid rgba(255, 255, 255, 0.06)',
+                    boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                    transition: 'transform 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                   }}
                 >
                   {React.cloneElement(stat.icon, { sx: { fontSize: 24 } })}
@@ -2477,11 +2558,14 @@ export const HomePage: React.FC<HomePageProps> = ({
                 justifyContent: 'center',
                 py: 10,
                 textAlign: 'center',
-                background: 'rgba(255, 255, 255, 0.02)',
+                background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.88) 0%, rgba(10, 11, 15, 0.94) 100%)',
                 borderRadius: '24px',
-                border: '1px solid rgba(255, 255, 255, 0.04)',
+                borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+                borderLeft: '1px solid rgba(255, 255, 255, 0.03)',
+                borderRight: '1px solid rgba(255, 255, 255, 0.03)',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.02)',
                 px: 4,
-                backdropFilter: 'blur(20px)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.04)',
               }}
             >
               <Box
@@ -2489,17 +2573,18 @@ export const HomePage: React.FC<HomePageProps> = ({
                   width: 90,
                   height: 90,
                   borderRadius: '50%',
-                  bgcolor: 'rgba(255,255,255,0.03)',
+                  background: 'linear-gradient(135deg, rgba(255,255,255,0.04) 0%, rgba(255,255,255,0.01) 100%)',
                   border: `1px solid rgba(255,255,255,0.06)`,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   mb: 3,
-                  boxShadow: '0 8px 30px rgba(0,0,0,0.2)',
-                  animation: 'float-note 4s ease-in-out infinite',
+                  boxShadow: `0 12px 40px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 60px ${tokens.colors.primary}15`,
+                  backdropFilter: 'blur(12px)',
+                  animation: 'float-note 5s ease-in-out infinite',
                   '@keyframes float-note': {
                     '0%, 100%': { transform: 'translateY(0) scale(1)' },
-                    '50%': { transform: 'translateY(-10px) scale(1.05)' },
+                    '50%': { transform: 'translateY(-8px) scale(1.03)' },
                   }
                 }}
               >
@@ -2511,7 +2596,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </Typography>
               <Typography
                 variant="body2"
-                sx={{ color: tokens.colors.textSecondary, maxWidth: 420, mb: 4, lineHeight: 1.6, fontFamily: tokens.fontFamily }}
+                sx={{ color: 'rgba(255, 255, 255, 0.5)', maxWidth: 420, mb: 4, lineHeight: 1.6, fontFamily: tokens.fontFamily }}
               >
                 Create the perfect backdrop for your day. Search for any song, upload your audio files, or start listening instantly with one of our curated vibes.
               </Typography>
@@ -2535,15 +2620,16 @@ export const HomePage: React.FC<HomePageProps> = ({
                       fontSize: 12,
                       fontWeight: 600,
                       cursor: 'pointer',
-                      border: '1px solid rgba(255,255,255,0.08)',
-                      bgcolor: 'rgba(255, 255, 255, 0.04)',
-                      color: tokens.colors.textPrimary,
-                      transition: 'all 0.25s ease',
+                      border: '1px solid rgba(255,255,255,0.06)',
+                      background: 'rgba(255, 255, 255, 0.03)',
+                      color: 'rgba(255, 255, 255, 0.7)',
+                      transition: 'all 0.35s cubic-bezier(0.22, 0.61, 0.36, 1)',
                       '&:hover': {
-                        bgcolor: 'rgba(255, 255, 255, 0.1)',
-                        borderColor: tokens.colors.primary,
+                        background: 'rgba(255, 255, 255, 0.08)',
+                        borderColor: 'rgba(255,255,255,0.12)',
+                        color: '#fff',
                         transform: 'translateY(-2px)',
-                        boxShadow: `0 4px 12px ${tokens.colors.primary}25`,
+                        boxShadow: `0 8px 24px rgba(0,0,0,0.2)`,
                       },
                       '&:active': {
                         transform: 'scale(0.97)',
@@ -2565,11 +2651,12 @@ export const HomePage: React.FC<HomePageProps> = ({
                   fontWeight: 700,
                   px: 4,
                   py: 1.5,
-                  borderRadius: '24px',
+                  borderRadius: '28px',
                   textTransform: 'none',
                   fontFamily: tokens.fontFamily,
-                  boxShadow: '0 4px 14px rgba(255,255,255,0.15)',
-                  '&:hover': { bgcolor: '#eeeeee', boxShadow: '0 6px 20px rgba(255,255,255,0.25)' },
+                  boxShadow: '0 6px 20px rgba(255,255,255,0.12), inset 0 1px 0 rgba(255,255,255,0.3)',
+                  transition: 'all 0.35s cubic-bezier(0.22, 0.61, 0.36, 1)',
+                  '&:hover': { bgcolor: '#f0f0f0', boxShadow: '0 10px 28px rgba(255,255,255,0.18)', transform: 'translateY(-1px)' },
                 }}
               >
                 Start Searching

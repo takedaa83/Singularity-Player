@@ -7,6 +7,7 @@ import { useToast } from '../../hooks/useToast';
 import { useDownloadStore } from '../../stores/downloadStore';
 import { useNavigate } from 'react-router-dom';
 import { TrackContextMenu } from '../ui/TrackContextMenu';
+import { AddToPlaylistModal } from '../library/AddToPlaylistModal';
 import { useBatchStore } from '../../stores/batchStore';
 import { api } from '../../utils/api';
 import { formatDuration } from '../../utils/formatDuration';
@@ -46,6 +47,7 @@ export const TrackCard: React.FC<TrackCardProps> = memo(({
   const cardRef = useGsapHover<HTMLDivElement>(1.015, -1);
   const [downloading, setDownloading] = useState(false);
   const [contextMenuPosition, setContextMenuPosition] = useState<{ top: number; left: number } | null>(null);
+  const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
 
   const prefetchTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -368,6 +370,7 @@ export const TrackCard: React.FC<TrackCardProps> = memo(({
         anchorPosition={contextMenuPosition}
         onClose={() => setContextMenuPosition(null)}
         onPlay={handlePlayClick}
+        onAddToPlaylist={() => setShowAddToPlaylist(true)}
         onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
         onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
         onToggleFavorite={handleFavoriteClick}
@@ -386,6 +389,17 @@ export const TrackCard: React.FC<TrackCardProps> = memo(({
         isFavorite={liked}
         onCreateSimilarPlaylist={handleCreateSimilarPlaylist}
       />
+
+      {showAddToPlaylist && (
+        <AddToPlaylistModal
+          isOpen={showAddToPlaylist}
+          onClose={() => setShowAddToPlaylist(false)}
+          tracks={[track]}
+          onSuccess={() => {
+            if (refreshTrigger) refreshTrigger();
+          }}
+        />
+      )}
     </>
   );
 });

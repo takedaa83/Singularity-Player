@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { FolderHeart, CheckSquare, Square, Download, Trash2, Library } from 'lucide-react';
+import { FolderHeart, CheckSquare, Square, Download, Trash2, Library, FolderPlus } from 'lucide-react';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { Track } from '../../types';
 import { TrackCard } from '../search/TrackCard';
@@ -7,6 +7,7 @@ import { useNavigate } from 'react-router-dom';
 import { useToast } from '../../hooks/useToast';
 import { useBatchStore } from '../../stores/batchStore';
 import { useGsapFadeIn } from '../../hooks/useGsap';
+import { AddToPlaylistModal } from './AddToPlaylistModal';
 
 interface LibraryViewProps {
   refreshTrigger: number;
@@ -29,6 +30,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 }) => {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [loading, setLoading] = useState(false);
+  const [showBatchPlaylistModal, setShowBatchPlaylistModal] = useState(false);
   const { getAllTracks, deleteTrack } = useLibraryDB();
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -141,6 +143,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {isMultiSelectMode && selectedTrackIds.size > 0 && (
                 <>
                   <button
+                    onClick={() => setShowBatchPlaylistModal(true)}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary hover:bg-primary-light text-white text-xs font-bold shadow-lg transition-all active:scale-95"
+                  >
+                    <FolderPlus className="w-4 h-4" />
+                    <span>Add to Playlist ({selectedTrackIds.size})</span>
+                  </button>
+                  <button
                     onClick={handleBatchAddToPackager}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white text-black hover:bg-neutral-200 text-xs font-semibold transition-all"
                   >
@@ -160,6 +169,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
       </div>
+
+      {showBatchPlaylistModal && (
+        <AddToPlaylistModal
+          isOpen={showBatchPlaylistModal}
+          onClose={() => setShowBatchPlaylistModal(false)}
+          tracks={selectedTracks}
+          onSuccess={() => {
+            setSelectedTrackIds(new Set());
+            setIsMultiSelectMode(false);
+            triggerRefresh();
+          }}
+        />
+      )}
 
       {/* Select All Toggle in Multi-select Mode */}
       {isMultiSelectMode && tracks.length > 0 && (
