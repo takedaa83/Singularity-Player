@@ -116,11 +116,11 @@ const trackCardVariants = {
 
 function getGreeting(): string {
   const h = new Date().getHours();
-  if (h < 6) return 'Good Night \u{1F319}';
-  if (h < 12) return 'Good Morning \u{2615}';
-  if (h < 17) return 'Good Afternoon \u{2600}';
-  if (h < 21) return 'Good Evening \u{1F305}';
-  return 'Good Night \u{1F319}';
+  if (h < 6) return 'Good Night';
+  if (h < 12) return 'Good Morning';
+  if (h < 17) return 'Good Afternoon';
+  if (h < 21) return 'Good Evening';
+  return 'Good Night';
 }
 
 // ─── Genre Definitions ────────────────────────────────────────────────
@@ -1488,7 +1488,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     // Add listening stats if available
     if (hoursListened > 0) {
       const mins = Math.round(hoursListened * 60);
-      parts.push(`You\u2019ve listened to ${mins >= 60 ? `${hoursListened.toFixed(1)} hours` : `${mins} minutes`} of music`);
+      parts.push(`You've listened to ${mins >= 60 ? `${hoursListened.toFixed(1)} hours` : `${mins} minutes`} of music`);
     }
 
     // Add genre-based recommendation
@@ -1507,7 +1507,12 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
 
     if (parts.length === 0) {
-      return `Welcome back! Dive into your daily recommendations and vibe playlists.`;
+      const h = new Date().getHours();
+      if (h < 6) return 'Late-night ambience, soothing acoustic textures, and calm frequencies.';
+      if (h < 12) return 'Morning focus, upbeat rhythms, and fresh musical discoveries.';
+      if (h < 17) return 'Afternoon energy, vibrant soundscapes, and deep grooves.';
+      if (h < 21) return 'Evening unwind, warm acoustic richness, and relaxed melodies.';
+      return 'Nighttime stillness and immersive high-fidelity audio.';
     }
     return parts.join('. ') + '.';
   }, [recentTracks, hoursListened]);
@@ -1516,23 +1521,23 @@ export const HomePage: React.FC<HomePageProps> = ({
     const h = new Date().getHours();
     if (h >= 5 && h < 12) {
       return [
-        { label: 'Morning Flow ☕', vibe: 'Chill' as VibeType },
-        { label: 'Wake Up Energy ⚡', vibe: 'Workout' as VibeType },
+        { label: 'Morning Flow', vibe: 'Chill' as VibeType },
+        { label: 'Wake Up Energy', vibe: 'Workout' as VibeType },
       ];
     } else if (h >= 12 && h < 17) {
       return [
-        { label: 'Focus Flow 🎯', vibe: 'Focus' as VibeType },
-        { label: 'Afternoon Chill 🌤', vibe: 'Chill' as VibeType },
+        { label: 'Focus Flow', vibe: 'Focus' as VibeType },
+        { label: 'Afternoon Chill', vibe: 'Chill' as VibeType },
       ];
     } else if (h >= 17 && h < 22) {
       return [
-        { label: 'Evening Relax 🌙', vibe: 'Chill' as VibeType },
-        { label: 'Gym Mode ⚡', vibe: 'Workout' as VibeType },
+        { label: 'Evening Relax', vibe: 'Chill' as VibeType },
+        { label: 'Gym Energy', vibe: 'Workout' as VibeType },
       ];
     } else {
       return [
-        { label: 'Late Night Drive 🌃', vibe: 'Late Night' as VibeType },
-        { label: 'Midnight Focus 📚', vibe: 'Focus' as VibeType },
+        { label: 'Late Night Drive', vibe: 'Late Night' as VibeType },
+        { label: 'Midnight Focus', vibe: 'Focus' as VibeType },
       ];
     }
   }, []);
@@ -2604,10 +2609,10 @@ export const HomePage: React.FC<HomePageProps> = ({
               {/* Clickable Vibe Chips */}
               <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', justifyContent: 'center', mb: 4 }}>
                 {[
-                  { label: 'Chill Beats ☕', vibe: 'Chill' as VibeType },
-                  { label: 'Focus Mode 📚', vibe: 'Focus' as VibeType },
-                  { label: 'Workout Energy ⚡', vibe: 'Workout' as VibeType },
-                  { label: 'Late Night Drive 🌃', vibe: 'Late Night' as VibeType },
+                  { label: 'Chill Beats', vibe: 'Chill' as VibeType },
+                  { label: 'Deep Focus', vibe: 'Focus' as VibeType },
+                  { label: 'Workout Energy', vibe: 'Workout' as VibeType },
+                  { label: 'Late Night Drive', vibe: 'Late Night' as VibeType },
                 ].map((chip) => (
                   <Box
                     key={chip.label}

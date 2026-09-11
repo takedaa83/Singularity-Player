@@ -130,34 +130,40 @@ export const useLibraryDB = () => {
   // --- FAVORITES METHODS ---
 
   const toggleFavorite = async (trackId: string): Promise<boolean> => {
-    const db = await initDB();
-    const existing = await db.get('favorites', trackId);
-    let isFav = false;
-    if (existing) {
-      await db.delete('favorites', trackId);
-      isFav = false;
-    } else {
-      await db.put('favorites', { trackId, addedAt: Date.now() });
-      isFav = true;
-    }
-    
-    // Sync with usePlayerStore
-    try {
-      await usePlayerStore.getState().loadFavorites();
-    } catch (e) {
-      console.error('Failed to sync favorites with player store:', e);
-    }
+    const prevFavorites = usePlayerStore.getState().favorites || [];
+    const isCurrentlyFav = prevFavorites.includes(trackId);
+    const nextIsFav = !isCurrentlyFav;
 
-    // Invalidate recommendation cache
+    // Instant optimistic update in player store
+    const optimisticFavorites = nextIsFav
+      ? [...prevFavorites, trackId]
+      : prevFavorites.filter(id => id !== trackId);
+    usePlayerStore.setState({ favorites: optimisticFavorites });
+
     try {
-      import('../services/recommendationEngine').then(({ recommendationEngine }) =>
-        recommendationEngine.invalidateCache()
-      );
-    } catch (e) {
-      console.error('Failed to invalidate recommendation cache:', e);
+      const db = await initDB();
+      if (nextIsFav) {
+        await db.put('favorites', { trackId, addedAt: Date.now() });
+      } else {
+        await db.delete('favorites', trackId);
+      }
+      
+      // Invalidate recommendation cache asynchronously
+      try {
+        import('../services/recommendationEngine').then(({ recommendationEngine }) =>
+          recommendationEngine.invalidateCache()
+        );
+      } catch (e) {
+        console.error('Failed to invalidate recommendation cache:', e);
+      }
+
+      return nextIsFav;
+    } catch (err) {
+      // Rollback on database failure
+      usePlayerStore.setState({ favorites: prevFavorites });
+      console.error('Failed to toggle favorite in database, rolling back:', err);
+      throw err;
     }
-    
-    return isFav;
   };
 
   const isFavorite = async (trackId: string): Promise<boolean> => {

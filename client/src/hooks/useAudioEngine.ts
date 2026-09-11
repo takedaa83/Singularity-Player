@@ -413,6 +413,15 @@ export class AudioEngine {
         this.updateMediaSession(currentTrack, true);
         this.syncPreAmpGain();
 
+        // Audiophile micro-ramp up to target volume to prevent speaker pops
+        if (this.mainGainNode && this.audioContext) {
+          const now = this.audioContext.currentTime;
+          const targetVol = usePlayerStore.getState().volume;
+          this.mainGainNode.gain.cancelScheduledValues(now);
+          this.mainGainNode.gain.setValueAtTime(0.0001, now);
+          this.mainGainNode.gain.linearRampToValueAtTime(targetVol, now + 0.04);
+        }
+
         activePlayerInstance.play().catch((e) => {
           if (e.name !== 'AbortError' && e.name !== 'NotAllowedError') {
             console.warn('Playback failed or interrupted:', e);
@@ -423,10 +432,28 @@ export class AudioEngine {
         });
         this.startProgressTimer();
       } else {
-        activePlayerInstance.pause();
-        this.stopProgressTimer();
-        usePlayerStore.getState().setBuffering(false);
-        this.updateMediaSession(currentTrack, false);
+        // Audiophile micro-ramp down before pausing to eliminate speaker pops
+        if (this.mainGainNode && this.audioContext && !activePlayerInstance.paused) {
+          const now = this.audioContext.currentTime;
+          this.mainGainNode.gain.cancelScheduledValues(now);
+          this.mainGainNode.gain.setValueAtTime(this.mainGainNode.gain.value, now);
+          this.mainGainNode.gain.linearRampToValueAtTime(0.0001, now + 0.03);
+          setTimeout(() => {
+            activePlayerInstance.pause();
+            this.stopProgressTimer();
+            usePlayerStore.getState().setBuffering(false);
+            this.updateMediaSession(currentTrack, false);
+            if (this.mainGainNode && this.audioContext) {
+              const resetTime = this.audioContext.currentTime;
+              this.mainGainNode.gain.setValueAtTime(usePlayerStore.getState().volume, resetTime);
+            }
+          }, 30);
+        } else {
+          activePlayerInstance.pause();
+          this.stopProgressTimer();
+          usePlayerStore.getState().setBuffering(false);
+          this.updateMediaSession(currentTrack, false);
+        }
       }
     };
 
@@ -469,7 +496,7 @@ export class AudioEngine {
 
     const storeState = usePlayerStore.getState();
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    const ctx = new AudioContextClass({ sampleRate: 48000 });
+    const ctx = new AudioContextClass({ latencyHint: 'playback' });
     this.audioContext = ctx;
 
     const measuredLatency = Math.round(
@@ -533,11 +560,12 @@ export class AudioEngine {
       this.mainGainNode.gain.value = 1.0;
 
       this.limiterNode = ctx.createDynamicsCompressor();
-      this.limiterNode.threshold.setValueAtTime(-1.0, ctx.currentTime);
-      this.limiterNode.knee.setValueAtTime(12.0, ctx.currentTime);
-      this.limiterNode.ratio.setValueAtTime(2.5, ctx.currentTime);
-      this.limiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
-      this.limiterNode.release.setValueAtTime(0.25, ctx.currentTime);
+      // True-Peak Transparent Safety Limiter: preserves full dynamic range and transient punch
+      this.limiterNode.threshold.setValueAtTime(-0.2, ctx.currentTime);
+      this.limiterNode.knee.setValueAtTime(0.0, ctx.currentTime);
+      this.limiterNode.ratio.setValueAtTime(20.0, ctx.currentTime);
+      this.limiterNode.attack.setValueAtTime(0.001, ctx.currentTime);
+      this.limiterNode.release.setValueAtTime(0.1, ctx.currentTime);
 
       // --- Static Graph Connections ---
       // 1. Bypass route (used when spatial audio is disabled)
@@ -1137,12 +1165,36 @@ export class AudioEngine {
 
   public seek(time: number) {
     const activePlayerInstance = this.activePlayer === 1 ? this.audio1 : this.audio2;
-    activePlayerInstance.currentTime = time;
-    const duration = (Number.isFinite(activePlayerInstance.duration) && activePlayerInstance.duration > 0)
-      ? activePlayerInstance.duration
-      : this.getCurrentTrackDuration();
-    setTimeValues(time, duration, true);
-    listenTogetherService.broadcastHostState(true);
+    if (this.audioContext && this.mainGainNode && !activePlayerInstance.paused) {
+      const now = this.audioContext.currentTime;
+      const targetVol = usePlayerStore.getState().volume;
+      this.mainGainNode.gain.cancelScheduledValues(now);
+      this.mainGainNode.gain.setValueAtTime(this.mainGainNode.gain.value, now);
+      // Audiophile micro-ramp down (25ms) to eliminate zero-crossing speaker clicks
+      this.mainGainNode.gain.linearRampToValueAtTime(0.0001, now + 0.025);
+      setTimeout(() => {
+        activePlayerInstance.currentTime = time;
+        const duration = (Number.isFinite(activePlayerInstance.duration) && activePlayerInstance.duration > 0)
+          ? activePlayerInstance.duration
+          : this.getCurrentTrackDuration();
+        setTimeValues(time, duration, true);
+        listenTogetherService.broadcastHostState(true);
+        if (this.audioContext && this.mainGainNode) {
+          const resumeTime = this.audioContext.currentTime;
+          this.mainGainNode.gain.cancelScheduledValues(resumeTime);
+          this.mainGainNode.gain.setValueAtTime(0.0001, resumeTime);
+          // Micro-ramp back up to target volume (35ms)
+          this.mainGainNode.gain.linearRampToValueAtTime(targetVol, resumeTime + 0.035);
+        }
+      }, 25);
+    } else {
+      activePlayerInstance.currentTime = time;
+      const duration = (Number.isFinite(activePlayerInstance.duration) && activePlayerInstance.duration > 0)
+        ? activePlayerInstance.duration
+        : this.getCurrentTrackDuration();
+      setTimeValues(time, duration, true);
+      listenTogetherService.broadcastHostState(true);
+    }
   }
 
   public getAnalyser(): AnalyserNode | null {

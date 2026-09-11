@@ -155,14 +155,14 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
         {/* 8 Mode Selector Navigation Tabs */}
         <div className="px-6 py-2.5 bg-black/40 border-b border-neutral-800 flex items-center gap-2 overflow-x-auto no-scrollbar">
           {[
-            { id: 'perfect_flow', label: '🎧 Perfect Flow' },
-            { id: 'workout', label: '🏋 Workout' },
-            { id: 'focus', label: '📚 Deep Focus' },
-            { id: 'sleep', label: '🌙 Sleep & Ambient' },
-            { id: 'road_trip', label: '🚗 Road Trip' },
-            { id: 'gaming', label: '🎮 Gaming Hype' },
-            { id: 'emotional', label: '❤️ Emotional Journey' },
-            { id: 'cinematic', label: '🎬 Cinematic' }
+            { id: 'perfect_flow', label: 'Perfect Flow' },
+            { id: 'workout', label: 'Workout' },
+            { id: 'focus', label: 'Deep Focus' },
+            { id: 'sleep', label: 'Sleep & Ambient' },
+            { id: 'road_trip', label: 'Road Trip' },
+            { id: 'gaming', label: 'Gaming Hype' },
+            { id: 'emotional', label: 'Emotional Journey' },
+            { id: 'cinematic', label: 'Cinematic' }
           ].map((m) => (
             <button
               key={m.id}
@@ -268,7 +268,13 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
                   <div className="flex items-center gap-4">
                     <div
                       className="w-16 h-16 rounded-lg overflow-hidden shrink-0 shadow-md"
-                      dangerouslySetInnerHTML={{ __html: generatedPlaylist.coverSvg }}
+                      dangerouslySetInnerHTML={{
+                        __html: (generatedPlaylist.coverSvg || '')
+                          .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+                          .replace(/on\w+="[^"]*"/gi, '')
+                          .replace(/on\w+='[^']*'/gi, '')
+                          .replace(/javascript:/gi, '')
+                      }}
                     />
                     <div className="flex flex-col min-w-0 flex-1">
                       <span className="text-[10px] font-mono text-amber-400 uppercase tracking-wider">Mode: {mode.replace('_', ' ')}</span>
@@ -288,11 +294,11 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
                   </div>
                 </div>
 
-                {/* Track Preview List with Per-Track Locking (🔒) & DJ Transition Diagram */}
+                {/* Track Preview List with Per-Track Locking & DJ Transition Diagram */}
                 <div className="flex-1 flex flex-col gap-2 max-h-[260px] overflow-y-auto pr-1">
                   <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider flex justify-between items-center">
                     <span>Curated Track Sequence ({generatedPlaylist.tracks.length})</span>
-                    <span className="text-[10px] text-neutral-500 font-mono">🔒 Click lock to keep track fixed</span>
+                    <span className="text-[10px] text-neutral-500 font-mono">Click lock to keep track fixed</span>
                   </span>
                   {generatedPlaylist.tracks.map((rec, idx) => (
                     <div

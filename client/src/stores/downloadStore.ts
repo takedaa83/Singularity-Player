@@ -210,7 +210,14 @@ async function performDownload(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ videoId: track.videoId }),
       });
-      if (!startRes.ok) throw new Error('Failed to start server-side download');
+      if (!startRes.ok) {
+        let errMessage = 'Failed to start server-side download';
+        try {
+          const errData = await startRes.json();
+          if (errData.error) errMessage = errData.error;
+        } catch {}
+        throw new Error(errMessage);
+      }
       const { jobId } = await startRes.json();
 
       // 2. Listen to progress via Server-Sent Events (SSE)

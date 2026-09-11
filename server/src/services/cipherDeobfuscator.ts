@@ -447,15 +447,22 @@ async function initDeobfuscator(forceRefresh = false): Promise<void> {
     setTimeout,
     clearTimeout,
     setInterval,
-    clearInterval
+    clearInterval,
+    process: null,
+    require: null,
+    module: null,
+    Buffer: null,
+    global: null
   };
   contextObject.window = contextObject;
   contextObject.self = contextObject;
 
   console.log(`[cipherDeobfuscator] Compiling player in VM script...`);
-  const context = vm.createContext(contextObject);
+  const context = vm.createContext(contextObject, {
+    codeGeneration: { strings: false, wasm: false }
+  });
   const script = new vm.Script(modifiedJs);
-  script.runInContext(context);
+  script.runInContext(context, { timeout: 5000 });
 
   // Brute force discovery scan
   if (!contextObject._nTransformFunc) {

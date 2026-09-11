@@ -27,6 +27,27 @@ import { tokens } from '../../theme/muiTheme';
 import { updaterService, UpdateStatus } from '../../services/updaterService';
 import { useToast } from '../../hooks/useToast';
 
+function isSemverGreater(remote?: string, current?: string): boolean {
+  if (!remote || !current) return false;
+  try {
+    const cleanRemote = remote.replace(/^v/, '').trim();
+    const cleanCurrent = current.replace(/^v/, '').trim();
+
+    const rParts = cleanRemote.split('.').map((n) => parseInt(n, 10) || 0);
+    const cParts = cleanCurrent.split('.').map((n) => parseInt(n, 10) || 0);
+
+    for (let i = 0; i < Math.max(rParts.length, cParts.length); i++) {
+      const r = rParts[i] ?? 0;
+      const c = cParts[i] ?? 0;
+      if (r > c) return true;
+      if (r < c) return false;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export const UpdateManager: React.FC = () => {
   const { showToast } = useToast();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
@@ -37,6 +58,10 @@ export const UpdateManager: React.FC = () => {
   const [showChangelog, setShowChangelog] = useState(false);
 
   const isElectron = typeof window !== 'undefined' && !!(window as any).electronAPI?.isElectron;
+
+  const currentVersion = status?.currentVersion || '2.0.4';
+  const latestVersion = status?.latestVersion || '2.0.4';
+  const isUpdateAvailable = isSemverGreater(latestVersion, currentVersion);
 
   useEffect(() => {
     const unsub = updaterService.subscribe((s) => {
@@ -56,8 +81,9 @@ export const UpdateManager: React.FC = () => {
     try {
       const res = await updaterService.checkForUpdates(force);
       if (res && force) {
-        if (res.updateAvailable) {
-          showToast(`New update available: ${res.latestVersion || res.latestCommit}`, 'info');
+        const canUpdate = isSemverGreater(res.latestVersion, res.currentVersion || '2.0.4');
+        if (canUpdate) {
+          showToast(`New update available: v${res.latestVersion}`, 'info');
         } else {
           showToast('Singularity Player is up to date!', 'success');
         }
@@ -86,16 +112,18 @@ export const UpdateManager: React.FC = () => {
       try {
         const downloadUrl =
           status?.releaseDownloadUrl ||
-          'https://github.com/takedaa83/Singularity-Player/releases/latest/download/Singularity.Player.Setup.2.0.3.exe';
+          `https://github.com/takedaa83/Singularity-Player/releases/latest/download/Singularity.Player.Setup.${status?.latestVersion || '2.0.4'}.exe`;
 
+        setApplyStep('Downloading update package...');
         await (window as any).electronAPI.downloadAndInstallUpdate(downloadUrl);
-        setApplyStep('Download complete! Closing app and applying update...');
-        showToast('Restarting Singularity Player...', 'info');
+        setApplyStep('Download complete! Restarting to install update...');
+        showToast('Installing update & restarting Singularity Player...', 'info');
 
         setTimeout(() => {
           (window as any).electronAPI.restartAndInstall();
-        }, 1200);
+        }, 1500);
       } catch (err: any) {
+        console.error('[UpdateManager] Desktop update error:', err);
         showToast(err.message || 'Failed to download desktop update', 'error');
         setIsApplying(false);
         setApplyStep('');
@@ -191,10 +219,10 @@ export const UpdateManager: React.FC = () => {
                 fontSize: '0.75rem',
               }}
             />
-          ) : status?.updateAvailable ? (
+          ) : isUpdateAvailable ? (
             <Chip
               icon={<ArrowUpCircle size={14} color="#fa2d55" />}
-              label={`Update Available (${status.latestVersion || status.latestCommit})`}
+              label={`Update Available (${status?.latestVersion || status?.latestCommit})`}
               size="small"
               sx={{
                 background: 'rgba(250, 45, 85, 0.15)',
@@ -240,7 +268,7 @@ export const UpdateManager: React.FC = () => {
             Installed Version
           </Typography>
           <Typography sx={{ color: '#fff', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
-            v{status?.currentVersion || '2.0.3'}
+            v{status?.currentVersion || '2.0.4'}
             {status?.currentCommit && (
               <Typography component="span" sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.78rem', ml: 0.8, fontFamily: 'monospace' }}>
                 ({status.currentCommit})
@@ -253,8 +281,8 @@ export const UpdateManager: React.FC = () => {
           <Typography sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
             Latest Remote
           </Typography>
-          <Typography sx={{ color: status?.updateAvailable ? '#ff6b8b' : '#34d399', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
-            v{status?.latestVersion || '2.0.3'}
+          <Typography sx={{ color: isUpdateAvailable ? '#ff6b8b' : '#34d399', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
+            v{status?.latestVersion || '2.0.4'}
             {status?.latestCommit && (
               <Typography component="span" sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.78rem', ml: 0.8, fontFamily: 'monospace' }}>
                 ({status.latestCommit})
@@ -283,7 +311,7 @@ export const UpdateManager: React.FC = () => {
       </Box>
 
       {/* Latest Commit Message preview if available */}
-      {status?.latestCommitMessage && status.updateAvailable && (
+      {status?.latestCommitMessage && isUpdateAvailable && (
         <Box
           sx={{
             p: 1.5,
@@ -362,7 +390,7 @@ export const UpdateManager: React.FC = () => {
           {isChecking ? 'Checking...' : 'Check for Updates'}
         </Button>
 
-        {status?.updateAvailable && (
+        {isUpdateAvailable && (
           <Button
             variant="contained"
             onClick={handleApplyUpdate}

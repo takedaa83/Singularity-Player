@@ -13,13 +13,22 @@ const SYNC_FILE = path.join(DATA_DIR, 'library_sync.json');
 // POST /api/sync/push
 router.post('/push', async (req: Request, res: Response) => {
   const data = req.body;
-  if (!data || typeof data !== 'object') {
-    res.status(400).json({ error: 'Invalid library sync data' });
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    res.status(400).json({ error: 'Invalid library sync data structure' });
     return;
   }
 
   try {
-    // Save backup JSON to disk asynchronously
+    // Preserve existing sync file as backup if it exists
+    if (fs.existsSync(SYNC_FILE)) {
+      try {
+        const backupFile = path.join(DATA_DIR, 'library_sync.backup.json');
+        await fsPromises.copyFile(SYNC_FILE, backupFile);
+      } catch (backupErr) {
+        console.warn('[Sync Route] Failed to create sync backup:', backupErr);
+      }
+    }
+
     const payload = {
       ...data,
       syncedAt: Date.now()

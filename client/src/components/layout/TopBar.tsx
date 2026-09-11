@@ -30,6 +30,30 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [isMaximized, setIsMaximized] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
 
+  const isSemverGreater = (remote?: string, current?: string): boolean => {
+    if (!remote || !current) return false;
+    try {
+      const cleanRemote = remote.replace(/^v/, '').trim();
+      const cleanCurrent = current.replace(/^v/, '').trim();
+      const rParts = cleanRemote.split('.').map((n) => parseInt(n, 10) || 0);
+      const cParts = cleanCurrent.split('.').map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < Math.max(rParts.length, cParts.length); i++) {
+        const r = rParts[i] ?? 0;
+        const c = cParts[i] ?? 0;
+        if (r > c) return true;
+        if (r < c) return false;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const isUpdateAvailable = !!(
+    updateStatus?.updateAvailable &&
+    isSemverGreater(updateStatus.latestVersion, updateStatus.currentVersion)
+  );
+
   useEffect(() => {
     // Check for updates in background on launch
     updaterService.checkForUpdates(false);
@@ -145,8 +169,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         {/* Update Available Indicator */}
-        {updateStatus?.updateAvailable && (
-          <Tooltip title={`Update Available (${updateStatus.latestVersion || updateStatus.latestCommit}) - Click to view in Settings`}>
+        {isUpdateAvailable && (
+          <Tooltip title={`Update Available (${updateStatus?.latestVersion}) - Click to view in Settings`}>
             <button
               onClick={() => {
                 window.location.hash = '#settings';

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v2.0.3--FLAGSHIP-fa2d55?style=for-the-badge&logo=apple-music&logoColor=white" alt="Release Badge" />
+  <img src="https://img.shields.io/badge/Release-v2.0.4--FLAGSHIP-fa2d55?style=for-the-badge&logo=apple-music&logoColor=white" alt="Release Badge" />
   <img src="https://img.shields.io/badge/Desktop-Native%20Windows%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows Native" />
   <img src="https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord RPC" />
   <img src="https://img.shields.io/badge/DSP-Master--Engine%20v3.0-10b981?style=for-the-badge&logo=speedtest&logoColor=white" alt="DSP Architecture" />
@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/License-MIT-purple?style=for-the-badge" alt="License" />
 </p>
 
-<h1 align="center">🌌 Singularity Player 2.0.3</h1>
+<h1 align="center">Singularity Player 2.0.4</h1>
 
 <p align="center">
   <strong>The Enterprise-Grade, Audiophile Music Streaming, Desktop & Intelligence Platform</strong><br/>
@@ -20,44 +20,46 @@
 
 ---
 
-## 🧭 Table of Contents
+## Table of Contents
 
-1. [✨ What's New in 2.0.0](#-whats-new-in-200)
-2. [📦 Download Windows Executables](#-download-windows-executables)
-3. [🚀 Step-by-Step Local Self-Hosting Guide](#-step-by-step-local-self-hosting-guide)
-4. [🖥️ Native Desktop Architecture](#-native-desktop-architecture-windows)
-5. [⚡ Singularity Master Engine v3.0](#-singularity-master-engine-v30)
-6. [🎛️ Audiophile DSP & Stems Pipeline](#-audiophile-dsp--stems-pipeline)
-7. [🎤 Sub-Millisecond Syllable Lyrics](#-sub-millisecond-syllable-lyrics)
-8. [💻 Live Developer & Diagnostic System Console](#-live-developer--diagnostic-system-console)
-9. [⌨️ Keyboard Shortcuts Reference](#-keyboard-shortcuts-reference)
-10. [🏛️ Technology Stack](#-technology-stack)
-11. [📄 License & Ethics](#-license--ethics)
-
----
-
-## ✨ What's New in 2.0.0
-
-* 🎬 **Cinematic Startup Experience**: Luxury animated obsidian splash screen with drifting multi-color particle canvas, luminous gradient drawing bolt glyph, and smooth window reveal.
-* 🎨 **High-Resolution Multi-Layer Windows Icons**: Custom 512x512 rounded squircle emblem with radiant rose, electric purple, and cyber cyan gradient halos across installer, uninstaller, taskbar, and portable executables.
-* ⚡ **Zero-Dependency Standalone Backend**: Entire Express backend compiled into a self-contained runtime bundle with `esbuild`, starting up in `< 20ms` without external `node_modules` requirements.
-* 🛡️ **Virtualized AppData Storage**: Complete isolation of write operations into `%APPDATA%\Singularity Player\server_data`, allowing seamless execution from `C:\Program Files`, portable USB sticks, or read-only environments without administrator privileges.
-* 🔀 **Instant Client Hash Navigation**: Zero-latency tab switching across Library, Artists, Albums, Favorites, History, Downloads, Time Capsule, and Settings.
+1. [What's New in 2.0.4](#whats-new-in-204)
+2. [Download Windows Executables](#download-windows-executables)
+3. [Step-by-Step Local Self-Hosting Guide](#step-by-step-local-self-hosting-guide)
+4. [Native Desktop Architecture](#native-desktop-architecture-windows)
+5. [Singularity Master Engine v3.0](#singularity-master-engine-v30)
+6. [Audiophile DSP & Stems Pipeline](#audiophile-dsp--stems-pipeline)
+7. [Sub-Millisecond Syllable Lyrics](#sub-millisecond-syllable-lyrics)
+8. [Live Developer & Diagnostic System Console](#live-developer--diagnostic-system-console)
+9. [Keyboard Shortcuts Reference](#keyboard-shortcuts-reference)
+10. [Technology Stack](#technology-stack)
+11. [License & Ethics](#license--ethics)
 
 ---
 
-## 📦 Download Windows Executables
+## What's New in 2.0.4
+
+* **Playlist & Discography Shuffle Engine**: Instant Fisher-Yates shuffle play directly from any custom playlist, album, or library favorites view.
+* **Audiophile Bit-Perfect Sound Quality**: Native DAC sample rate pass-through without resampling artifacts, combined with a studio-grade brickwall safety limiter at -0.2 dBFS preserving 100% natural dynamic range.
+* **Transient Micro-Ramping**: 25ms to 40ms gain ramps eliminate zero-crossing DC/AC pops on seek, pause, resume, and track transitions.
+* **Low-Resource Architecture**: Pauses visualizer canvas rendering loops when paused, throttles engine telemetry when hidden, and enables Chromium background throttling.
+* **Luxury Obsidian Studio Boot Screen**: Obsidian glass card, concentric acoustic resonance monogram, zero heavy SVG filters, and snappy 2.2s launch timing.
+* **Background Process Management**: Windows Application User Model ID process grouping, background tray minimization, and clean worker teardown.
+* **Downgrade Prevention**: Semver verification prevents false downgrade prompts from older GitHub release assets.
+
+---
+
+## Download Windows Executables
 
 You can download the pre-compiled, signed Windows 64-bit binaries directly from the **[GitHub Releases](https://github.com/takedaa83/Singularity-Player/releases)** page:
 
 | Package | Filename | Description |
 | :--- | :--- | :--- |
-| **Windows Installer** | `Singularity Player Setup 2.0.0.exe` | Standard Windows NSIS Setup. Creates Desktop & Start Menu shortcuts, registers file associations, and supports silent background updates. |
-| **Portable Executable** | `Singularity Player 2.0.0.exe` | Zero-install standalone executable. Double-click and run directly from anywhere (Desktop, USB drive, external drive). |
+| **Windows Installer** | `Singularity Player Setup 2.0.4.exe` | Standard Windows NSIS Setup. Creates Desktop & Start Menu shortcuts, registers file associations, and supports silent background updates. |
+| **Portable Executable** | `Singularity Player 2.0.4.exe` | Zero-install standalone executable. Double-click and run directly from anywhere (Desktop, USB drive, external drive). |
 
 ---
 
-## 🚀 Step-by-Step Local Self-Hosting Guide
+## Step-by-Step Local Self-Hosting Guide
 
 Singularity Player is designed to run locally on your own machine or private home server with zero external database setup required.
 

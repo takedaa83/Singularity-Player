@@ -54,8 +54,23 @@ app.use(compression({
   }
 }));
 
+const allowedOrigins = [
+  'http://localhost:5173',
+  'http://localhost:8000',
+  'http://localhost:3001',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:8000',
+  'http://127.0.0.1:3001',
+];
+
 app.use(cors({
-  origin: true,
+  origin: (origin, callback) => {
+    // Allow requests with no origin (Electron native, file://, local server requests)
+    if (!origin || origin === 'null' || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Cross-Origin Request Blocked by Singularity Security Policy'));
+  },
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Range', 'Authorization', 'X-Goog-Visitor-Id', 'X-Requested-With'],
   exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],

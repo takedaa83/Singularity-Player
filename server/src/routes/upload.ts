@@ -25,15 +25,19 @@ const storage = multer.diskStorage({
   }
 });
 
-// Multer file filter to allow common audio formats
 const fileFilter = (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   const allowedExts = ['.mp3', '.flac', '.wav', '.aac', '.m4a', '.ogg', '.opus', '.aiff', '.wma', '.webm'];
   const ext = path.extname(file.originalname).toLowerCase();
   
-  if (allowedExts.includes(ext) || file.mimetype.startsWith('audio/')) {
+  const isAudioMime = file.mimetype.startsWith('audio/') || 
+                      file.mimetype === 'application/octet-stream' || 
+                      file.mimetype === 'video/webm' ||
+                      file.mimetype === 'video/ogg';
+
+  if (allowedExts.includes(ext) && isAudioMime) {
     cb(null, true);
   } else {
-    cb(new Error(`Invalid file type. Supported extensions: ${allowedExts.join(', ')}`));
+    cb(new Error(`Invalid file type. Only authorized audio formats are accepted: ${allowedExts.join(', ')}`));
   }
 };
 

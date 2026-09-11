@@ -5,9 +5,10 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, Command, Play, Mic, Sparkles, Sliders, Moon, Sun, Flame, Radio, Music, X, CornerDownLeft } from 'lucide-react';
+import { Search, Command, Play, Mic, Sparkles, Sliders, Moon, Sun, Flame, Radio, Music, X, CornerDownLeft, Headphones, Tv, Trash2 } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { togglePictureInPictureMiniPlayer } from '../../utils/miniPlayerPiP';
 
 interface CommandPaletteModalProps {
   onClose: () => void;
@@ -18,6 +19,7 @@ interface CommandPaletteModalProps {
   onOpenMusicalDna: () => void;
   onOpenAiSuggestions: () => void;
   onOpenAiPlaylistStudio: () => void;
+  onOpenEqualizer?: () => void;
 }
 
 interface CommandItem {
@@ -38,17 +40,24 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenMusicalDna,
   onOpenAiSuggestions,
   onOpenAiPlaylistStudio,
+  onOpenEqualizer,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
   const setPlaying = usePlayerStore((s) => s.setPlaying);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const nextTrack = usePlayerStore((s) => s.nextTrack);
   const prevTrack = usePlayerStore((s) => s.prevTrack);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
+  const spatialAudioEnabled = usePlayerStore((s) => s.spatialAudioEnabled);
+  const setSpatialAudioEnabled = usePlayerStore((s) => s.setSpatialAudioEnabled);
+  const smartShuffle = usePlayerStore((s) => s.smartShuffle || false);
+  const toggleSmartShuffle = usePlayerStore((s) => s.toggleSmartShuffle);
+  const clearQueue = usePlayerStore((s) => s.clearQueue);
   const theme = useSettingsStore((s) => s.settings.theme);
   const updateSetting = useSettingsStore((s) => s.updateSetting);
 
@@ -167,6 +176,44 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       category: 'Navigation',
       icon: <Sparkles className="w-4 h-4 text-amber-400" />,
       action: () => { onOpenMusicalDna(); onClose(); }
+    },
+    {
+      id: 'open-equalizer',
+      title: 'Open 10-Band Graphic Equalizer & Audio FX',
+      category: 'Audio FX',
+      icon: <Sliders className="w-4 h-4 text-emerald-400" />,
+      action: () => { if (onOpenEqualizer) onOpenEqualizer(); onClose(); },
+      shortcut: 'E'
+    },
+    {
+      id: 'toggle-spatial',
+      title: `${spatialAudioEnabled ? 'Disable' : 'Enable'} Spatial HRTF Audio DSP`,
+      category: 'Audio FX',
+      icon: <Headphones className="w-4 h-4 text-indigo-400" />,
+      action: () => { setSpatialAudioEnabled(!spatialAudioEnabled); onClose(); },
+      shortcut: 'H'
+    },
+    {
+      id: 'toggle-pip',
+      title: 'Toggle Picture-in-Picture Mini Player',
+      category: 'Actions',
+      icon: <Tv className="w-4 h-4 text-cyan-400" />,
+      action: () => { togglePictureInPictureMiniPlayer(currentTrack, isPlaying); onClose(); },
+      shortcut: 'M'
+    },
+    {
+      id: 'toggle-smart-shuffle',
+      title: `${smartShuffle ? 'Disable' : 'Enable'} Smart Artist Shuffle`,
+      category: 'Actions',
+      icon: <Sparkles className="w-4 h-4 text-amber-400" />,
+      action: () => { toggleSmartShuffle(); onClose(); }
+    },
+    {
+      id: 'clear-queue',
+      title: 'Clear Playback Queue',
+      category: 'Actions',
+      icon: <Trash2 className="w-4 h-4 text-red-400" />,
+      action: () => { clearQueue(); onClose(); }
     },
     {
       id: 'toggle-theme',

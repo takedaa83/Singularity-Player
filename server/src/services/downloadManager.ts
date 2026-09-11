@@ -3,9 +3,9 @@ import { spawn, ChildProcess } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { ytdlpPool } from './processPool';
-import { isValidVideoId, YT_DLP_PATH } from './youtubeService';
-
-const TRACKS_DIR = path.resolve(__dirname, '..', '..', 'uploads', 'tracks');
+import { isValidVideoId, getYtDlpPath, ytDlpReady, getAudioStreamUrl } from './youtubeService';
+import { getCookieFilePath } from './youtubeAuth';
+import { getUploadsDir } from '../utils/paths';
 
 export interface DownloadJob {
   id: string;
@@ -21,6 +21,7 @@ export interface DownloadJob {
 class DownloadManager extends EventEmitter {
   private jobs = new Map<string, DownloadJob>();
   private activeProcesses = new Map<string, ChildProcess>();
+  private activeControllers = new Map<string, AbortController>();
   private readonly MAX_COMPLETED_HISTORY = 100;
 
   private pruneOldJobs() {
@@ -67,6 +68,98 @@ class DownloadManager extends EventEmitter {
     return jobId;
   }
 
+  private async downloadDirectStream(
+    streamUrl: string,
+    outputPath: string,
+    jobId: string,
+    signal: AbortSignal
+  ): Promise<boolean> {
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+
+    const response = await fetch(streamUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Referer': 'https://music.youtube.com/',
+        'Origin': 'https://music.youtube.com',
+      },
+      signal,
+    });
+
+    if (!response.ok || !response.body) {
+      throw new Error(`Direct stream returned HTTP status ${response.status}`);
+    }
+
+    const contentLengthHeader = response.headers.get('content-length');
+    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
+    const fileStream = fs.createWriteStream(outputPath);
+
+    let downloadedBytes = 0;
+    let lastTime = Date.now();
+    let lastBytes = 0;
+
+    const reader = response.body.getReader();
+
+    try {
+      while (true) {
+        if (signal.aborted) {
+          reader.cancel().catch(() => {});
+          fileStream.destroy();
+          return false;
+        }
+
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        if (value) {
+          downloadedBytes += value.length;
+          fileStream.write(Buffer.from(value));
+        }
+
+        const now = Date.now();
+        if (now - lastTime >= 400) {
+          const timeDiff = (now - lastTime) / 1000;
+          const bytesDiff = downloadedBytes - lastBytes;
+          const bytesPerSec = timeDiff > 0 ? bytesDiff / timeDiff : 0;
+
+          const speed = bytesPerSec > 1024 * 1024
+            ? `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
+            : `${Math.round(bytesPerSec / 1024)} KB/s`;
+
+          let progress = 0;
+          let eta = '0s';
+          if (contentLength > 0) {
+            progress = Math.min(99, Math.round((downloadedBytes / contentLength) * 100));
+            const remainingBytes = contentLength - downloadedBytes;
+            const remainingSec = bytesPerSec > 0 ? Math.round(remainingBytes / bytesPerSec) : 0;
+            eta = remainingSec > 60
+              ? `${Math.floor(remainingSec / 60)}m ${remainingSec % 60}s`
+              : `${remainingSec}s`;
+          }
+
+          job.progress = progress;
+          job.speed = speed;
+          job.eta = eta;
+          this.emit('update', job);
+
+          lastTime = now;
+          lastBytes = downloadedBytes;
+        }
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        fileStream.end(() => resolve());
+        fileStream.on('error', reject);
+      });
+
+      return fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1024;
+    } catch (streamErr) {
+      fileStream.destroy();
+      throw streamErr;
+    }
+  }
+
   private async runJob(jobId: string) {
     const job = this.jobs.get(jobId);
     if (!job) return;
@@ -81,30 +174,82 @@ class DownloadManager extends EventEmitter {
       return;
     }
 
+    const tracksDir = getUploadsDir('tracks');
+    const safeFilename = `${job.videoId}.m4a`;
+    const outputPath = path.join(tracksDir, safeFilename);
+    const controller = new AbortController();
+    this.activeControllers.set(jobId, controller);
+
     try {
       job.status = 'active';
       this.emit('update', job);
 
-      const ytUrl = `https://www.youtube.com/watch?v=${job.videoId}`;
-      const safeFilename = `${job.videoId}.m4a`;
-      const outputPath = path.join(TRACKS_DIR, safeFilename);
+      // Strategy 1: Direct InnerTube / Cobalt / Proxy pre-signed stream extraction (bypasses 403 Forbidden)
+      try {
+        console.log(`[DownloadManager] Attempting pre-signed stream resolution for ${job.videoId}...`);
+        const streamInfo = await getAudioStreamUrl(job.videoId, 'high');
+        if (streamInfo && streamInfo.url) {
+          console.log(`[DownloadManager] Resolved stream URL for ${job.videoId}. Starting direct pipe...`);
+          const success = await this.downloadDirectStream(
+            streamInfo.url,
+            outputPath,
+            jobId,
+            controller.signal
+          );
 
-      const child = spawn(YT_DLP_PATH, [
+          if (success) {
+            job.status = 'completed';
+            job.progress = 100;
+            job.speed = '0 KB/s';
+            job.eta = '0s';
+            job.filePath = safeFilename;
+            this.emit('update', job);
+            return;
+          }
+        }
+      } catch (directErr: any) {
+        console.warn(`[DownloadManager] Direct stream pipe failed for ${job.videoId} (${directErr?.message}). Falling back to yt-dlp...`);
+      }
+
+      if (controller.signal.aborted) return;
+
+      // Strategy 2: yt-dlp with player client extractor args
+      const ytUrl = `https://www.youtube.com/watch?v=${job.videoId}`;
+      const args = [
         '--no-warnings',
         '--no-playlist',
-        '-f', '251/140/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio',
+        '--extractor-args', 'youtube:player_client=ios,web,android',
+        '--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        '-f', '251/140/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
         '-o', outputPath,
-        ytUrl
-      ], {
+      ];
+
+      const cookieFile = getCookieFilePath();
+      if (cookieFile && fs.existsSync(cookieFile)) {
+        args.push('--cookies', cookieFile);
+      }
+      args.push(ytUrl);
+
+      if (ytDlpReady) {
+        await ytDlpReady;
+      }
+      const executablePath = getYtDlpPath();
+
+      const child = spawn(executablePath, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
       child.on('error', (err: any) => {
         console.warn(`[DownloadManager] yt-dlp spawn error for job ${jobId}: ${err.message}`);
+        job.status = 'failed';
+        job.error = `Download process error: ${err.message}`;
+        this.emit('update', job);
       });
 
       poolHandle.registerProcess(child);
       this.activeProcesses.set(jobId, child);
+
+      let stderrOutput = '';
 
       child.stdout.on('data', (data: Buffer) => {
         const line = data.toString();
@@ -113,6 +258,7 @@ class DownloadManager extends EventEmitter {
 
       child.stderr.on('data', (data: Buffer) => {
         const line = data.toString();
+        stderrOutput += line;
         this.parseProgress(jobId, line);
       });
 
@@ -136,7 +282,7 @@ class DownloadManager extends EventEmitter {
         });
       });
 
-      if (exitCode === 0) {
+      if (exitCode === 0 && fs.existsSync(outputPath) && fs.statSync(outputPath).size > 0) {
         job.status = 'completed';
         job.progress = 100;
         job.speed = '0 KB/s';
@@ -144,7 +290,8 @@ class DownloadManager extends EventEmitter {
         job.filePath = safeFilename;
       } else {
         job.status = 'failed';
-        job.error = `Download failed with exit code ${exitCode}`;
+        const cleanErr = stderrOutput.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('[download]')).pop();
+        job.error = cleanErr || `Download failed with exit code ${exitCode}`;
       }
     } catch (err: any) {
       job.status = 'failed';
@@ -152,15 +299,16 @@ class DownloadManager extends EventEmitter {
     } finally {
       poolHandle.release();
       this.activeProcesses.delete(jobId);
+      this.activeControllers.delete(jobId);
       
       // Clean up orphaned or incomplete partial files if the job failed or was cancelled
       if (job.status === 'failed') {
         try {
-          if (fs.existsSync(TRACKS_DIR)) {
-            const files = fs.readdirSync(TRACKS_DIR);
+          if (fs.existsSync(tracksDir)) {
+            const files = fs.readdirSync(tracksDir);
             for (const file of files) {
               if (file.startsWith(job.videoId)) {
-                const filePath = path.join(TRACKS_DIR, file);
+                const filePath = path.join(tracksDir, file);
                 try {
                   fs.unlinkSync(filePath);
                   console.log(`[DownloadManager] Cleaned up aborted/partial file: ${file}`);
@@ -182,6 +330,13 @@ class DownloadManager extends EventEmitter {
   cancelDownload(jobId: string) {
     const job = this.jobs.get(jobId);
     if (!job) return;
+
+    const controller = this.activeControllers.get(jobId);
+    if (controller) {
+      try {
+        controller.abort();
+      } catch {}
+    }
 
     const proc = this.activeProcesses.get(jobId);
     if (proc) {

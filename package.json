@@ -1,6 +1,6 @@
 {
   "name": "singularity-player-monorepo",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Singularity Player - Enterprise-Grade Audiophile Music Streaming, Desktop & Intelligence Platform",
   "author": "takedaa83",
   "homepage": "https://github.com/takedaa83/Singularity-Player",
@@ -58,7 +58,8 @@
     "asarUnpack": [
       "client/dist/**/*",
       "server/dist/**/*",
-      "server/data/**/*"
+      "server/data/**/*",
+      "build/**/*"
     ],
     "win": {
       "icon": "build/icon.ico",

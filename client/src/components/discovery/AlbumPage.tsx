@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { Play, Heart, Download, Music, Disc, ArrowLeft } from 'lucide-react';
+import { Play, Heart, Download, Music, Disc, ArrowLeft, Shuffle } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useDownloadStore } from '../../stores/downloadStore';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
@@ -32,29 +32,26 @@ export const AlbumPage: React.FC = () => {
     const fetchData = async () => {
       setLoading(true);
       try {
-        // 1. Fetch library tracks for this album
-        const allLibTracks = await getAllTracks();
-        const albumLibTracks = allLibTracks.filter((t) => {
-          const matchAlbum = t.album.toLowerCase() === albumName.toLowerCase();
-          const matchArtist = !artistName || t.artist.toLowerCase() === artistName.toLowerCase();
-          return matchAlbum && matchArtist;
-        });
-        setLibraryTracks(albumLibTracks);
+        const allTracks = await getAllTracks();
+        const localMatching = allTracks.filter(
+          t => t.album && t.album.toLowerCase() === albumName.toLowerCase()
+        );
+        setLibraryTracks(localMatching);
 
-        if (albumLibTracks.length === 0) {
+        if (localMatching.length > 0) {
+          setActiveTab('library');
+        } else {
           setActiveTab('discover');
         }
 
-        // 2. Fetch online search results
-        const searchQuery = artistName ? `${artistName} ${albumName}` : albumName;
-        const onlineResults = await api.search(searchQuery);
-        // Filter results that have the same album name if possible
-        const albumOnlineTracks = onlineResults.filter(
-          (t: Track) => t.album.toLowerCase().includes(albumName.toLowerCase())
-        );
-        setDiscoveredTracks(albumOnlineTracks);
+        const query = artistName ? `${albumName} ${artistName}` : albumName;
+        const res = await fetch(`${api.baseUrl}/api/yt/search?q=${encodeURIComponent(query + ' full album tracks')}`);
+        if (res.ok) {
+          const data = await res.json();
+          setDiscoveredTracks(data.tracks || []);
+        }
       } catch (err) {
-        console.error('Error fetching album data:', err);
+        console.error('Failed to fetch album tracks:', err);
       } finally {
         setLoading(false);
       }
@@ -70,6 +67,22 @@ export const AlbumPage: React.FC = () => {
       toast(`Playing album ${albumName}`, 'success');
     } else {
       toast('No tracks to play', 'info');
+    }
+  };
+
+  const handleShuffleAll = () => {
+    const activeTracks = activeTab === 'library' ? libraryTracks : discoveredTracks;
+    if (activeTracks.length > 0) {
+      const shuffled = [...activeTracks];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      usePlayerStore.setState({ shuffle: true });
+      setQueue(shuffled, 0);
+      toast(`Shuffling album "${albumName}" (${shuffled.length} tracks)`, 'success');
+    } else {
+      toast('No tracks to shuffle', 'info');
     }
   };
 
@@ -169,6 +182,15 @@ export const AlbumPage: React.FC = () => {
             >
               <Play className="w-4 h-4 fill-black" />
               <span>Play All</span>
+            </button>
+
+            <button
+              onClick={handleShuffleAll}
+              className="flex items-center gap-2 border border-neutral-700 bg-neutral-900/50 hover:bg-neutral-800 px-5 py-2.5 rounded-full font-semibold transition-all text-neutral-300 hover:text-white active:scale-95 shadow-lg"
+              title="Shuffle album"
+            >
+              <Shuffle className="w-4 h-4 text-amber-400" />
+              <span>Shuffle</span>
             </button>
 
             <button

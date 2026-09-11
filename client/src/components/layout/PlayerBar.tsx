@@ -252,10 +252,56 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   };
 
   const speedOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  const spatialAudioEnabled = usePlayerStore((s) => s.spatialAudioEnabled);
+  const karaokeMode = usePlayerStore((s) => s.karaokeMode);
+  const reverbPreset = usePlayerStore((s) => s.reverbPreset);
+  const streamingQuality = usePlayerStore((s) => s.streamingQuality);
 
-  const getSourceBadge = () => {
-    if (!currentTrack) return '';
-    return getSourceShortLabel(currentTrack.source);
+  const getFidelityDetails = () => {
+    if (!currentTrack) return null;
+    if (currentTrack.source === 'local') {
+      const mime = (currentTrack.mimeType || '').toLowerCase();
+      const path = (currentTrack.filePath || '').toLowerCase();
+      const isFlac = mime.includes('flac') || path.endsWith('.flac');
+      const isWav = mime.includes('wav') || path.endsWith('.wav');
+      const isHiRes = (currentTrack.sampleRate || 0) >= 48000;
+      
+      if (isFlac) {
+        return {
+          format: isHiRes ? 'Hi-Res FLAC' : 'FLAC Lossless',
+          spec: currentTrack.sampleRate ? `${Math.round(currentTrack.sampleRate / 1000)} kHz` : 'Lossless',
+          isLossless: true,
+        };
+      }
+      if (isWav) {
+        return {
+          format: isHiRes ? 'Hi-Res WAV' : 'WAV Lossless',
+          spec: currentTrack.sampleRate ? `${Math.round(currentTrack.sampleRate / 1000)} kHz` : 'Lossless',
+          isLossless: true,
+        };
+      }
+      const isAac = mime.includes('mp4') || mime.includes('aac') || path.endsWith('.m4a');
+      return {
+        format: isAac ? 'AAC' : 'MP3',
+        spec: currentTrack.bitrate ? `${currentTrack.bitrate} kbps` : '320 kbps',
+        isLossless: false,
+      };
+    }
+
+    if (currentTrack.source === 'youtube') {
+      const qual = streamingQuality === 'high' ? '160 kbps HQ' : streamingQuality === 'medium' ? '128 kbps' : '64 kbps';
+      return {
+        format: 'Opus',
+        spec: qual,
+        isLossless: false,
+      };
+    }
+
+    return {
+      format: getSourceShortLabel(currentTrack.source),
+      spec: currentTrack.bitrate ? `${currentTrack.bitrate} kbps` : 'HQ',
+      isLossless: false,
+    };
   };
 
 
@@ -323,17 +369,40 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                   <span className="text-xs text-neutral-500 truncate mt-0.5">
                     {currentTrack.artist}
                   </span>
-                  {/* Source badge — hidden on small screens */}
-                  <div className="hidden sm:flex gap-1.5 mt-1">
-                    <span className="px-1.5 py-0.5 rounded bg-neutral-800 text-[9px] font-mono text-neutral-400 border border-neutral-700">
-                      {getSourceBadge()}
-                    </span>
-                    {currentTrack.bitrate && (
-                      <span className="px-1.5 py-0.5 rounded bg-neutral-800 text-[9px] font-mono text-neutral-500 border border-neutral-700">
-                        {currentTrack.bitrate}kbps
-                      </span>
-                    )}
-                  </div>
+                  {/* Audiophile Fidelity & DSP Badges */}
+                  {(() => {
+                    const fidelity = getFidelityDetails();
+                    return (
+                      <div className="hidden sm:flex items-center gap-1.5 mt-1 flex-wrap">
+                        {fidelity && (
+                          <div className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border backdrop-blur-sm transition-all ${
+                            fidelity.isLossless
+                              ? 'bg-amber-500/10 text-amber-300 border-amber-500/30 font-semibold'
+                              : 'bg-neutral-800/80 text-neutral-300 border-neutral-700/60'
+                          }`}>
+                            <span>{fidelity.format}</span>
+                            <span className="text-neutral-500">•</span>
+                            <span className="text-neutral-400">{fidelity.spec}</span>
+                          </div>
+                        )}
+                        {spatialAudioEnabled && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-[9px] font-mono text-indigo-300 border border-indigo-500/30">
+                            Spatial DSP
+                          </span>
+                        )}
+                        {karaokeMode && karaokeMode !== 'off' && (
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-[9px] font-mono text-cyan-300 border border-cyan-500/30">
+                            Karaoke
+                          </span>
+                        )}
+                        {reverbPreset && reverbPreset !== 'off' && (
+                          <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-[9px] font-mono text-purple-300 border border-purple-500/30 capitalize">
+                            {reverbPreset}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Heart burst button */}

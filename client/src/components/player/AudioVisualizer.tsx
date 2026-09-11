@@ -81,7 +81,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ getAnalyser })
       ctx.fillRect(0, 0, width, height);
 
       if (!analyser || !isPlaying) {
-        // If not playing, draw a simple flat line or placeholder
+        // When not playing, draw an idle line once and pause RAF loop to conserve CPU/GPU
         ctx.lineWidth = 2;
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
         ctx.beginPath();
@@ -93,7 +93,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ getAnalyser })
         }
         ctx.stroke();
 
-        animationRef.current = requestAnimationFrame(render);
+        animationRef.current = null;
         return;
       }
 

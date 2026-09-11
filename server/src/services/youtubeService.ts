@@ -161,10 +161,18 @@ const VIDEO_INFO_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 const MAX_CACHE_SIZE = 200;
 
 function resolveYtDlpPath(): string {
+  try {
+    const binCandidate = path.join(getBinDir(), process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+    if (fs.existsSync(binCandidate)) {
+      return binCandidate;
+    }
+  } catch (err) {}
+
   const localPath = path.resolve(__dirname, '..', '..', 'yt-dlp.exe');
   if (fs.existsSync(localPath)) {
     return localPath;
   }
+
   const termuxPath = '/data/data/com.termux/files/usr/bin/yt-dlp';
   if (fs.existsSync(termuxPath)) {
     return termuxPath;
@@ -174,6 +182,10 @@ function resolveYtDlpPath(): string {
 
 export let YT_DLP_PATH = resolveYtDlpPath();
 export let ytDlpReady: Promise<string>;
+
+export function getYtDlpPath(): string {
+  return YT_DLP_PATH;
+}
 
 export async function ensureYtDlpBinary(): Promise<string> {
   const termuxPath = '/data/data/com.termux/files/usr/bin/yt-dlp';

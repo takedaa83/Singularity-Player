@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
+import { getUploadsDir } from '../utils/paths';
 
 const router = Router();
 
@@ -88,12 +89,34 @@ function streamAudioFile(filePath: string, req: Request, res: Response): void {
 // GET /api/stream/local?path=...
 router.get('/local', (req: Request, res: Response) => {
   const targetPath = req.query.path as string;
-  if (!targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') {
     res.status(400).json({ error: 'Missing path query parameter' });
     return;
   }
 
+  // Prevent null-byte injection
+  if (targetPath.includes('\0')) {
+    res.status(400).json({ error: 'Invalid path' });
+    return;
+  }
+
   const normalized = path.resolve(targetPath);
+
+  // Block traversal into sensitive OS system directories
+  const lowerNormalized = normalized.toLowerCase();
+  const blockedPrefixes = [
+    'c:\\windows\\system32',
+    'c:\\windows\\syswow64',
+    '/etc',
+    '/proc',
+    '/sys',
+    '/dev',
+  ];
+  if (blockedPrefixes.some((prefix) => lowerNormalized.startsWith(prefix))) {
+    res.status(403).json({ error: 'Access to system directory is forbidden' });
+    return;
+  }
+
   streamAudioFile(normalized, req, res);
 });
 
@@ -107,7 +130,7 @@ router.get('/:filename', (req: Request, res: Response) => {
     return;
   }
 
-  const filePath = path.join(__dirname, '..', '..', 'uploads', 'tracks', filename);
+  const filePath = path.join(getUploadsDir('tracks'), filename);
   streamAudioFile(filePath, req, res);
 });
 

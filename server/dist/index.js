@@ -66194,8 +66194,8 @@ var require_graceful_fs = __commonJS({
       }
       var fs$copyFile = fs17.copyFile;
       if (fs$copyFile)
-        fs17.copyFile = copyFile;
-      function copyFile(src, dest, flags, cb) {
+        fs17.copyFile = copyFile2;
+      function copyFile2(src, dest, flags, cb) {
         if (typeof flags === "function") {
           cb = flags;
           flags = 0;
@@ -81649,14 +81649,21 @@ async function initDeobfuscator(forceRefresh = false) {
     setTimeout,
     clearTimeout,
     setInterval,
-    clearInterval
+    clearInterval,
+    process: null,
+    require: null,
+    module: null,
+    Buffer: null,
+    global: null
   };
   contextObject.window = contextObject;
   contextObject.self = contextObject;
   console.log(`[cipherDeobfuscator] Compiling player in VM script...`);
-  const context = import_vm.default.createContext(contextObject);
+  const context = import_vm.default.createContext(contextObject, {
+    codeGeneration: { strings: false, wasm: false }
+  });
   const script = new import_vm.default.Script(modifiedJs);
-  script.runInContext(context);
+  script.runInContext(context, { timeout: 5e3 });
   if (!contextObject._nTransformFunc) {
     console.log(`[cipherDeobfuscator] nFunc not found via regex/config. Starting brute-force scan...`);
     const testInput = "KdrqFlzJXl9EcCwlmEy";
@@ -82660,6 +82667,13 @@ var videoInfoCache = /* @__PURE__ */ new Map();
 var VIDEO_INFO_CACHE_TTL = 15 * 60 * 1e3;
 var MAX_CACHE_SIZE = 200;
 function resolveYtDlpPath() {
+  try {
+    const binCandidate = import_path3.default.join(getBinDir(), process.platform === "win32" ? "yt-dlp.exe" : "yt-dlp");
+    if (import_fs3.default.existsSync(binCandidate)) {
+      return binCandidate;
+    }
+  } catch (err) {
+  }
   const localPath = import_path3.default.resolve(__dirname, "..", "..", "yt-dlp.exe");
   if (import_fs3.default.existsSync(localPath)) {
     return localPath;
@@ -82672,6 +82686,9 @@ function resolveYtDlpPath() {
 }
 var YT_DLP_PATH = resolveYtDlpPath();
 var ytDlpReady;
+function getYtDlpPath() {
+  return YT_DLP_PATH;
+}
 async function ensureYtDlpBinary() {
   const termuxPath = "/data/data/com.termux/files/usr/bin/yt-dlp";
   if (import_fs3.default.existsSync(termuxPath)) {
@@ -83859,7 +83876,7 @@ var MetadataService = class {
       else if (format.includes("gif")) ext = ".gif";
       else if (format.includes("webp")) ext = ".webp";
       const fileName = `${hash}${ext}`;
-      const outputDir = path5.join(__dirname, "..", "..", "uploads", "covers");
+      const outputDir = getUploadsDir("covers");
       if (!fs5.existsSync(outputDir)) {
         await fs5.promises.mkdir(outputDir, { recursive: true });
       }
@@ -83891,10 +83908,11 @@ var storage = import_multer.default.diskStorage({
 var fileFilter = (req, file, cb) => {
   const allowedExts = [".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".opus", ".aiff", ".wma", ".webm"];
   const ext = path6.extname(file.originalname).toLowerCase();
-  if (allowedExts.includes(ext) || file.mimetype.startsWith("audio/")) {
+  const isAudioMime = file.mimetype.startsWith("audio/") || file.mimetype === "application/octet-stream" || file.mimetype === "video/webm" || file.mimetype === "video/ogg";
+  if (allowedExts.includes(ext) && isAudioMime) {
     cb(null, true);
   } else {
-    cb(new Error(`Invalid file type. Supported extensions: ${allowedExts.join(", ")}`));
+    cb(new Error(`Invalid file type. Only authorized audio formats are accepted: ${allowedExts.join(", ")}`));
   }
 };
 var upload = (0, import_multer.default)({
@@ -84036,11 +84054,28 @@ function streamAudioFile(filePath, req, res) {
 }
 router3.get("/local", (req, res) => {
   const targetPath = req.query.path;
-  if (!targetPath) {
+  if (!targetPath || typeof targetPath !== "string") {
     res.status(400).json({ error: "Missing path query parameter" });
     return;
   }
+  if (targetPath.includes("\0")) {
+    res.status(400).json({ error: "Invalid path" });
+    return;
+  }
   const normalized = path7.resolve(targetPath);
+  const lowerNormalized = normalized.toLowerCase();
+  const blockedPrefixes = [
+    "c:\\windows\\system32",
+    "c:\\windows\\syswow64",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev"
+  ];
+  if (blockedPrefixes.some((prefix) => lowerNormalized.startsWith(prefix))) {
+    res.status(403).json({ error: "Access to system directory is forbidden" });
+    return;
+  }
   streamAudioFile(normalized, req, res);
 });
 router3.get("/:filename", (req, res) => {
@@ -84049,7 +84084,7 @@ router3.get("/:filename", (req, res) => {
     res.status(400).json({ error: "Invalid filename" });
     return;
   }
-  const filePath = path7.join(__dirname, "..", "..", "uploads", "tracks", filename);
+  const filePath = path7.join(getUploadsDir("tracks"), filename);
   streamAudioFile(filePath, req, res);
 });
 var stream_default = router3;
@@ -84066,7 +84101,7 @@ router4.get("/single/:filename", (req, res) => {
     res.status(400).json({ error: "Invalid filename" });
     return;
   }
-  const filePath = path8.join(__dirname, "..", "..", "uploads", "tracks", filename);
+  const filePath = path8.join(getUploadsDir("tracks"), filename);
   if (!fs7.existsSync(filePath)) {
     res.status(404).json({ error: "File not found" });
     return;
@@ -84098,7 +84133,7 @@ router4.post("/batch", (req, res) => {
     res.status(500).send({ error: err.message });
   });
   archive.pipe(res);
-  const uploadsDir = path8.join(__dirname, "..", "..", "uploads", "tracks");
+  const uploadsDir = getUploadsDir("tracks");
   for (const track of tracks) {
     const safeFilePath = path8.basename(track.filePath || "");
     if (!safeFilePath || safeFilePath.startsWith(".")) continue;
@@ -85707,10 +85742,10 @@ var import_events = require("events");
 var import_child_process3 = require("child_process");
 var import_path5 = __toESM(require("path"));
 var import_fs5 = __toESM(require("fs"));
-var TRACKS_DIR = import_path5.default.resolve(__dirname, "..", "..", "uploads", "tracks");
 var DownloadManager = class extends import_events.EventEmitter {
   jobs = /* @__PURE__ */ new Map();
   activeProcesses = /* @__PURE__ */ new Map();
+  activeControllers = /* @__PURE__ */ new Map();
   MAX_COMPLETED_HISTORY = 100;
   pruneOldJobs() {
     const finished = Array.from(this.jobs.entries()).filter(([_2, job]) => job.status === "completed" || job.status === "failed");
@@ -85745,6 +85780,74 @@ var DownloadManager = class extends import_events.EventEmitter {
     });
     return jobId;
   }
+  async downloadDirectStream(streamUrl, outputPath, jobId, signal) {
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+    const response = await fetch(streamUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Referer": "https://music.youtube.com/",
+        "Origin": "https://music.youtube.com"
+      },
+      signal
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`Direct stream returned HTTP status ${response.status}`);
+    }
+    const contentLengthHeader = response.headers.get("content-length");
+    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : 0;
+    const fileStream = import_fs5.default.createWriteStream(outputPath);
+    let downloadedBytes = 0;
+    let lastTime = Date.now();
+    let lastBytes = 0;
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        if (signal.aborted) {
+          reader.cancel().catch(() => {
+          });
+          fileStream.destroy();
+          return false;
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          downloadedBytes += value.length;
+          fileStream.write(Buffer.from(value));
+        }
+        const now = Date.now();
+        if (now - lastTime >= 400) {
+          const timeDiff = (now - lastTime) / 1e3;
+          const bytesDiff = downloadedBytes - lastBytes;
+          const bytesPerSec = timeDiff > 0 ? bytesDiff / timeDiff : 0;
+          const speed = bytesPerSec > 1024 * 1024 ? `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s` : `${Math.round(bytesPerSec / 1024)} KB/s`;
+          let progress = 0;
+          let eta = "0s";
+          if (contentLength > 0) {
+            progress = Math.min(99, Math.round(downloadedBytes / contentLength * 100));
+            const remainingBytes = contentLength - downloadedBytes;
+            const remainingSec = bytesPerSec > 0 ? Math.round(remainingBytes / bytesPerSec) : 0;
+            eta = remainingSec > 60 ? `${Math.floor(remainingSec / 60)}m ${remainingSec % 60}s` : `${remainingSec}s`;
+          }
+          job.progress = progress;
+          job.speed = speed;
+          job.eta = eta;
+          this.emit("update", job);
+          lastTime = now;
+          lastBytes = downloadedBytes;
+        }
+      }
+      await new Promise((resolve4, reject2) => {
+        fileStream.end(() => resolve4());
+        fileStream.on("error", reject2);
+      });
+      return import_fs5.default.existsSync(outputPath) && import_fs5.default.statSync(outputPath).size > 1024;
+    } catch (streamErr) {
+      fileStream.destroy();
+      throw streamErr;
+    }
+  }
   async runJob(jobId) {
     const job = this.jobs.get(jobId);
     if (!job) return;
@@ -85757,34 +85860,80 @@ var DownloadManager = class extends import_events.EventEmitter {
       this.emit("update", job);
       return;
     }
+    const tracksDir = getUploadsDir("tracks");
+    const safeFilename = `${job.videoId}.m4a`;
+    const outputPath = import_path5.default.join(tracksDir, safeFilename);
+    const controller = new AbortController();
+    this.activeControllers.set(jobId, controller);
     try {
       job.status = "active";
       this.emit("update", job);
+      try {
+        console.log(`[DownloadManager] Attempting pre-signed stream resolution for ${job.videoId}...`);
+        const streamInfo = await getAudioStreamUrl(job.videoId, "high");
+        if (streamInfo && streamInfo.url) {
+          console.log(`[DownloadManager] Resolved stream URL for ${job.videoId}. Starting direct pipe...`);
+          const success = await this.downloadDirectStream(
+            streamInfo.url,
+            outputPath,
+            jobId,
+            controller.signal
+          );
+          if (success) {
+            job.status = "completed";
+            job.progress = 100;
+            job.speed = "0 KB/s";
+            job.eta = "0s";
+            job.filePath = safeFilename;
+            this.emit("update", job);
+            return;
+          }
+        }
+      } catch (directErr) {
+        console.warn(`[DownloadManager] Direct stream pipe failed for ${job.videoId} (${directErr?.message}). Falling back to yt-dlp...`);
+      }
+      if (controller.signal.aborted) return;
       const ytUrl = `https://www.youtube.com/watch?v=${job.videoId}`;
-      const safeFilename = `${job.videoId}.m4a`;
-      const outputPath = import_path5.default.join(TRACKS_DIR, safeFilename);
-      const child = (0, import_child_process3.spawn)(YT_DLP_PATH, [
+      const args = [
         "--no-warnings",
         "--no-playlist",
+        "--extractor-args",
+        "youtube:player_client=ios,web,android",
+        "--user-agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "-f",
-        "251/140/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
+        "251/140/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
         "-o",
-        outputPath,
-        ytUrl
-      ], {
+        outputPath
+      ];
+      const cookieFile = getCookieFilePath();
+      if (cookieFile && import_fs5.default.existsSync(cookieFile)) {
+        args.push("--cookies", cookieFile);
+      }
+      args.push(ytUrl);
+      if (ytDlpReady) {
+        await ytDlpReady;
+      }
+      const executablePath = getYtDlpPath();
+      const child = (0, import_child_process3.spawn)(executablePath, args, {
         stdio: ["ignore", "pipe", "pipe"]
       });
       child.on("error", (err) => {
         console.warn(`[DownloadManager] yt-dlp spawn error for job ${jobId}: ${err.message}`);
+        job.status = "failed";
+        job.error = `Download process error: ${err.message}`;
+        this.emit("update", job);
       });
       poolHandle.registerProcess(child);
       this.activeProcesses.set(jobId, child);
+      let stderrOutput = "";
       child.stdout.on("data", (data) => {
         const line = data.toString();
         this.parseProgress(jobId, line);
       });
       child.stderr.on("data", (data) => {
         const line = data.toString();
+        stderrOutput += line;
         this.parseProgress(jobId, line);
       });
       const timeoutMs = 20 * 60 * 1e3;
@@ -85804,7 +85953,7 @@ var DownloadManager = class extends import_events.EventEmitter {
           resolve4(-1);
         });
       });
-      if (exitCode === 0) {
+      if (exitCode === 0 && import_fs5.default.existsSync(outputPath) && import_fs5.default.statSync(outputPath).size > 0) {
         job.status = "completed";
         job.progress = 100;
         job.speed = "0 KB/s";
@@ -85812,7 +85961,8 @@ var DownloadManager = class extends import_events.EventEmitter {
         job.filePath = safeFilename;
       } else {
         job.status = "failed";
-        job.error = `Download failed with exit code ${exitCode}`;
+        const cleanErr = stderrOutput.split("\n").map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith("[download]")).pop();
+        job.error = cleanErr || `Download failed with exit code ${exitCode}`;
       }
     } catch (err) {
       job.status = "failed";
@@ -85820,13 +85970,14 @@ var DownloadManager = class extends import_events.EventEmitter {
     } finally {
       poolHandle.release();
       this.activeProcesses.delete(jobId);
+      this.activeControllers.delete(jobId);
       if (job.status === "failed") {
         try {
-          if (import_fs5.default.existsSync(TRACKS_DIR)) {
-            const files = import_fs5.default.readdirSync(TRACKS_DIR);
+          if (import_fs5.default.existsSync(tracksDir)) {
+            const files = import_fs5.default.readdirSync(tracksDir);
             for (const file of files) {
               if (file.startsWith(job.videoId)) {
-                const filePath = import_path5.default.join(TRACKS_DIR, file);
+                const filePath = import_path5.default.join(tracksDir, file);
                 try {
                   import_fs5.default.unlinkSync(filePath);
                   console.log(`[DownloadManager] Cleaned up aborted/partial file: ${file}`);
@@ -85845,6 +85996,13 @@ var DownloadManager = class extends import_events.EventEmitter {
   cancelDownload(jobId) {
     const job = this.jobs.get(jobId);
     if (!job) return;
+    const controller = this.activeControllers.get(jobId);
+    if (controller) {
+      try {
+        controller.abort();
+      } catch {
+      }
+    }
     const proc = this.activeProcesses.get(jobId);
     if (proc) {
       try {
@@ -85888,7 +86046,6 @@ var downloadManager = new DownloadManager();
 var import_path6 = __toESM(require("path"));
 var import_fs6 = __toESM(require("fs"));
 var router7 = (0, import_express7.Router)();
-var TRACKS_DIR2 = import_path6.default.resolve(__dirname, "..", "..", "uploads", "tracks");
 router7.post("/start", async (req, res) => {
   const { videoId } = req.body;
   if (!videoId) {
@@ -85941,7 +86098,8 @@ router7.get("/file/:jobId", (req, res) => {
     res.status(400).json({ error: "File is not ready or download failed" });
     return;
   }
-  const filePath = import_path6.default.join(TRACKS_DIR2, job.filePath);
+  const tracksDir = getUploadsDir("tracks");
+  const filePath = import_path6.default.join(tracksDir, job.filePath);
   if (!import_fs6.default.existsSync(filePath)) {
     res.status(404).json({ error: "File not found on server" });
     return;
@@ -85975,11 +86133,19 @@ var DATA_DIR = getSyncDataDir();
 var SYNC_FILE = path13.join(DATA_DIR, "library_sync.json");
 router8.post("/push", async (req, res) => {
   const data = req.body;
-  if (!data || typeof data !== "object") {
-    res.status(400).json({ error: "Invalid library sync data" });
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    res.status(400).json({ error: "Invalid library sync data structure" });
     return;
   }
   try {
+    if (fs12.existsSync(SYNC_FILE)) {
+      try {
+        const backupFile = path13.join(DATA_DIR, "library_sync.backup.json");
+        await fsPromises.copyFile(SYNC_FILE, backupFile);
+      } catch (backupErr) {
+        console.warn("[Sync Route] Failed to create sync backup:", backupErr);
+      }
+    }
     const payload = {
       ...data,
       syncedAt: Date.now()
@@ -86522,11 +86688,30 @@ function scanDirectoryRecursively(dirPath, fileList = []) {
 }
 router10.post("/scan-folder", async (req, res) => {
   const { folderPath } = req.body;
-  if (!folderPath || typeof folderPath !== "string") {
+  if (!folderPath || typeof folderPath !== "string" || folderPath.includes("\0")) {
     res.status(400).json({ error: "Valid folderPath string is required" });
     return;
   }
-  const cleanPath = import_path7.default.normalize(folderPath.trim());
+  const cleanPath = import_path7.default.resolve(folderPath.trim());
+  const rootRegex = /^[a-zA-Z]:\\?$/;
+  if (cleanPath === "/" || cleanPath === "\\" || rootRegex.test(cleanPath)) {
+    res.status(400).json({ error: "Scanning an entire drive root is not permitted. Please select a specific music folder." });
+    return;
+  }
+  const lowerClean = cleanPath.toLowerCase();
+  const blockedPrefixes = [
+    "c:\\windows",
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev"
+  ];
+  if (blockedPrefixes.some((prefix) => lowerClean === prefix || lowerClean.startsWith(prefix + "\\") || lowerClean.startsWith(prefix + "/"))) {
+    res.status(403).json({ error: "Access to system directory is forbidden" });
+    return;
+  }
   if (!import_fs7.default.existsSync(cleanPath)) {
     res.status(404).json({ error: `Directory does not exist on PC: ${cleanPath}` });
     return;
@@ -86594,12 +86779,12 @@ var execAsync = (0, import_util2.promisify)(import_child_process4.exec);
 var router11 = (0, import_express11.Router)();
 var REPO_OWNER = "takedaa83";
 var REPO_NAME = "Singularity-Player";
-var CURRENT_VERSION = "2.0.3";
+var CURRENT_VERSION = "2.0.4";
 var cachedStatus = null;
 var CACHE_TTL_MS3 = 30 * 1e3;
 function getWorkspaceRoot() {
-  const candidate1 = import_path8.default.resolve(__dirname, "..", "..");
-  const candidate2 = import_path8.default.resolve(__dirname, "..");
+  const candidate1 = import_path8.default.join(__dirname, "..", "..");
+  const candidate2 = import_path8.default.join(__dirname, "..", "..", "..");
   if (import_fs8.default.existsSync(import_path8.default.join(candidate1, ".git"))) return candidate1;
   if (import_fs8.default.existsSync(import_path8.default.join(candidate2, ".git"))) return candidate2;
   return process.cwd();
@@ -86613,6 +86798,23 @@ async function getLocalGitCommit(workspaceDir) {
     return stdout.trim();
   } catch {
     return null;
+  }
+}
+function isSemverGreater(remote, current) {
+  try {
+    const cleanRemote = remote.replace(/^v/, "").trim();
+    const cleanCurrent = current.replace(/^v/, "").trim();
+    const rParts = cleanRemote.split(".").map((n) => parseInt(n, 10) || 0);
+    const cParts = cleanCurrent.split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(rParts.length, cParts.length); i++) {
+      const r = rParts[i] ?? 0;
+      const c = cParts[i] ?? 0;
+      if (r > c) return true;
+      if (r < c) return false;
+    }
+    return false;
+  } catch {
+    return false;
   }
 }
 router11.get("/status", async (req, res) => {
@@ -86629,7 +86831,7 @@ router11.get("/status", async (req, res) => {
   let remoteCommitDate = "";
   let latestReleaseTag = CURRENT_VERSION;
   let releaseNotes = "";
-  let releaseDownloadUrl = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`;
+  let releaseDownloadUrl = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${CURRENT_VERSION}/Singularity.Player.Setup.${CURRENT_VERSION}.exe`;
   let commitsBehind = 0;
   try {
     const commitRes = await fetch(`https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/commits/master`, {
@@ -86655,18 +86857,41 @@ router11.get("/status", async (req, res) => {
       const releaseData = await releaseRes.json();
       latestReleaseTag = releaseData.tag_name ? releaseData.tag_name.replace(/^v/, "") : CURRENT_VERSION;
       releaseNotes = releaseData.body || "";
-      if (releaseData.html_url) {
-        releaseDownloadUrl = releaseData.html_url;
+      if (Array.isArray(releaseData.assets) && releaseData.assets.length > 0) {
+        const setupAsset = releaseData.assets.find(
+          (a) => a.name && a.name.toLowerCase().endsWith(".exe") && a.name.toLowerCase().includes("setup")
+        );
+        const anyExeAsset = releaseData.assets.find(
+          (a) => a.name && a.name.toLowerCase().endsWith(".exe") && !a.name.toLowerCase().includes("blockmap")
+        );
+        const targetAsset = setupAsset || anyExeAsset;
+        if (targetAsset && targetAsset.browser_download_url) {
+          releaseDownloadUrl = targetAsset.browser_download_url;
+        }
+      }
+      if (!releaseDownloadUrl || !releaseDownloadUrl.endsWith(".exe")) {
+        releaseDownloadUrl = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/v${latestReleaseTag}/Singularity.Player.Setup.${latestReleaseTag}.exe`;
       }
     }
     let updateAvailable = false;
-    if (currentCommit && remoteCommit) {
-      updateAvailable = currentCommit.substring(0, 7) !== remoteCommit.substring(0, 7);
-      if (updateAvailable) {
-        commitsBehind = 1;
+    const isRemoteNewer = isSemverGreater(latestReleaseTag, CURRENT_VERSION);
+    if (isRemoteNewer) {
+      updateAvailable = true;
+      commitsBehind = 1;
+    } else if (isGitRepo && currentCommit && remoteCommit) {
+      try {
+        const isCurrentNewerThanRelease = isSemverGreater(CURRENT_VERSION, latestReleaseTag);
+        if (!isCurrentNewerThanRelease) {
+          const { stdout } = await execAsync("git rev-list --count HEAD..origin/master", { cwd: workspaceDir });
+          const count = parseInt(stdout.trim(), 10) || 0;
+          if (count > 0) {
+            updateAvailable = true;
+            commitsBehind = count;
+          }
+        }
+      } catch {
+        updateAvailable = false;
       }
-    } else {
-      updateAvailable = latestReleaseTag !== CURRENT_VERSION;
     }
     const payload = {
       currentVersion: CURRENT_VERSION,
@@ -86700,6 +86925,12 @@ router11.get("/status", async (req, res) => {
   }
 });
 router11.post("/apply", async (req, res) => {
+  if (process.env.NODE_ENV === "production" && !process.env.VITE_DEV_SERVER) {
+    return res.status(403).json({
+      error: "Git-based in-place updates are disabled in production desktop distributions.",
+      isGitRepo: false
+    });
+  }
   const workspaceDir = getWorkspaceRoot();
   const isGitRepo = import_fs8.default.existsSync(import_path8.default.join(workspaceDir, ".git"));
   if (!isGitRepo) {
@@ -86750,8 +86981,21 @@ app.use((0, import_compression.default)({
     return import_compression.default.filter(req, res);
   }
 }));
+var allowedOrigins = [
+  "http://localhost:5173",
+  "http://localhost:8000",
+  "http://localhost:3001",
+  "http://127.0.0.1:5173",
+  "http://127.0.0.1:8000",
+  "http://127.0.0.1:3001"
+];
 app.use((0, import_cors.default)({
-  origin: true,
+  origin: (origin, callback) => {
+    if (!origin || origin === "null" || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error("Cross-Origin Request Blocked by Singularity Security Policy"));
+  },
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Range", "Authorization", "X-Goog-Visitor-Id", "X-Requested-With"],
   exposedHeaders: ["Content-Range", "Accept-Ranges", "Content-Length"],

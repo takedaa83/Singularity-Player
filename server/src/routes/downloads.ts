@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { downloadManager, DownloadJob } from '../services/downloadManager';
+import { getUploadsDir } from '../utils/paths';
 import path from 'path';
 import fs from 'fs';
 
 const router = Router();
-const TRACKS_DIR = path.resolve(__dirname, '..', '..', 'uploads', 'tracks');
 
 /**
  * POST /api/downloads/start
@@ -82,7 +82,8 @@ router.get('/file/:jobId', (req: Request, res: Response) => {
     return;
   }
 
-  const filePath = path.join(TRACKS_DIR, job.filePath);
+  const tracksDir = getUploadsDir('tracks');
+  const filePath = path.join(tracksDir, job.filePath);
   if (!fs.existsSync(filePath)) {
     res.status(404).json({ error: 'File not found on server' });
     return;

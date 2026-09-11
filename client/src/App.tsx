@@ -844,6 +844,7 @@ export const App: React.FC = () => {
           onOpenMusicalDna={() => setShowMusicalDna(true)}
           onOpenAiSuggestions={() => setShowAiSuggestions(true)}
           onOpenAiPlaylistStudio={() => setShowAiPlaylistStudio(true)}
+          onOpenEqualizer={() => setShowEqualizer(true)}
         />
       )}
 

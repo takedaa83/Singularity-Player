@@ -2,6 +2,7 @@ import * as mm from 'music-metadata';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
+import { getUploadsDir } from '../utils/paths';
 
 export interface ExtractedMetadata {
   title: string;
@@ -96,7 +97,7 @@ export class MetadataService {
       else if (format.includes('webp')) ext = '.webp';
 
       const fileName = `${hash}${ext}`;
-      const outputDir = path.join(__dirname, '..', '..', 'uploads', 'covers');
+      const outputDir = getUploadsDir('covers');
       
       if (!fs.existsSync(outputDir)) {
         await fs.promises.mkdir(outputDir, { recursive: true });

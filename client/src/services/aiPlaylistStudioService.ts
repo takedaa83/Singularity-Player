@@ -345,20 +345,34 @@ class AiPlaylistStudioService {
       cinematic: ['#06b6d4', '#f59e0b']
     };
     const [c1, c2] = modeColors[mode] || ['#f59e0b', '#ec4899'];
+    const safeMode = mode.replace(/[^a-z_]/gi, '');
+    const safeTitle = (title || 'AI MIX')
+      .toUpperCase()
+      .slice(0, 22)
+      .replace(/[<>&'"]/g, (c) => {
+        switch (c) {
+          case '<': return '&lt;';
+          case '>': return '&gt;';
+          case '&': return '&amp;';
+          case '\'': return '&apos;';
+          case '"': return '&quot;';
+          default: return c;
+        }
+      });
 
     return `
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
         <defs>
-          <linearGradient id="g_${mode}" x1="0%" y1="0%" x2="100%" y2="100%">
+          <linearGradient id="g_${safeMode}" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stop-color="${c1}" />
             <stop offset="100%" stop-color="${c2}" />
           </linearGradient>
         </defs>
-        <rect width="500" height="500" fill="url(#g_${mode})" />
+        <rect width="500" height="500" fill="url(#g_${safeMode})" />
         <circle cx="250" cy="250" r="150" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="6" />
         <polygon points="250,120 360,330 140,330" fill="none" stroke="rgba(255,255,255,0.3)" stroke-width="4" />
         <text x="35" y="445" font-family="sans-serif" font-weight="900" font-size="26" fill="#ffffff" letter-spacing="1">
-          ${title.toUpperCase().slice(0, 22)}
+          ${safeTitle}
         </text>
       </svg>
     `;

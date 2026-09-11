@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import * as path from 'path';
 import * as fs from 'fs';
 import archiver from 'archiver';
+import { getUploadsDir } from '../utils/paths';
 
 const router = Router();
 
@@ -15,7 +16,7 @@ router.get('/single/:filename', (req: Request, res: Response) => {
     return;
   }
 
-  const filePath = path.join(__dirname, '..', '..', 'uploads', 'tracks', filename);
+  const filePath = path.join(getUploadsDir('tracks'), filename);
 
   if (!fs.existsSync(filePath)) {
     res.status(404).json({ error: 'File not found' });
@@ -67,7 +68,7 @@ router.post('/batch', (req: Request, res: Response) => {
   // Pipe the archive output directly to the Express response stream
   archive.pipe(res);
 
-  const uploadsDir = path.join(__dirname, '..', '..', 'uploads', 'tracks');
+  const uploadsDir = getUploadsDir('tracks');
 
   for (const track of tracks) {
     // Sanitize filePath from client body to prevent traversal

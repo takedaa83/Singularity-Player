@@ -13,6 +13,7 @@ import {
   Trash2,
   Download,
   Sparkles,
+  Shuffle,
 } from 'lucide-react';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { Track, Playlist } from '../../types';
@@ -99,6 +100,18 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
     }
   };
 
+  const handleShufflePlayPlaylist = () => {
+    if (tracks.length === 0) return;
+    const shuffled = [...tracks];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    usePlayerStore.setState({ shuffle: true });
+    setQueue(shuffled, 0);
+    toast(`Shuffling "${playlist?.name || 'Playlist'}" (${shuffled.length} tracks)`, 'success');
+  };
+
   const handleRemoveTrack = async (trackId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (confirm('Remove this track from the playlist?')) {
@@ -119,7 +132,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
       await savePlaylist(updated);
       setPlaylist(updated);
       toast(
-        newStatus ? 'Playlist is now Public 🌐' : 'Playlist is now Private 🔒',
+        newStatus ? 'Playlist is now Public' : 'Playlist is now Private',
         'success'
       );
     } catch (err) {
@@ -223,12 +236,12 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
               {playlist.isPublic ? (
                 <>
                   <Globe className="w-3 h-3 text-emerald-400" />
-                  <span>Public 🌐</span>
+                  <span>Public</span>
                 </>
               ) : (
                 <>
                   <Lock className="w-3 h-3 text-slate-400" />
-                  <span>Private 🔒</span>
+                  <span>Private</span>
                 </>
               )}
             </button>
@@ -252,14 +265,25 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
 
             <div className="flex items-center gap-2 ml-auto">
               {tracks.length > 0 && (
-                <button
-                  onClick={handlePlayPlaylist}
-                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs shadow-lg transition-all active:scale-95"
-                  style={{ boxShadow: '0 4px 20px rgba(var(--primary-rgb), 0.4)' }}
-                >
-                  <Play className="w-3.5 h-3.5 fill-white" />
-                  <span>Play All</span>
-                </button>
+                <>
+                  <button
+                    onClick={handlePlayPlaylist}
+                    className="flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-primary hover:bg-primary-light text-white font-bold text-xs shadow-lg transition-all active:scale-95"
+                    style={{ boxShadow: '0 4px 20px rgba(var(--primary-rgb), 0.4)' }}
+                  >
+                    <Play className="w-3.5 h-3.5 fill-white" />
+                    <span>Play All</span>
+                  </button>
+
+                  <button
+                    onClick={handleShufflePlayPlaylist}
+                    className="flex items-center gap-2 px-3.5 sm:px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs border border-white/15 shadow-md transition-all active:scale-95"
+                    title="Shuffle every song in this playlist and play"
+                  >
+                    <Shuffle className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Shuffle</span>
+                  </button>
+                </>
               )}
 
               {/* Share Playlist Button */}

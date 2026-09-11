@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════
- *  🌌 SINGULARITY MASTER ENGINE v3.0 (FLAGSHIP EDITION)
+ *  SINGULARITY MASTER ENGINE v3.0 (FLAGSHIP EDITION)
  * ═══════════════════════════════════════════════════════════════════════════
  *  Master-grade real-time audio intelligence and digital signal processing engine.
  *  
@@ -24,6 +24,7 @@ import { ambientSoundService } from './ambientSoundService';
 import { analyzeAudioBuffer, LoudnessAnalysis } from '../utils/audioAnalyzer';
 import { Track } from '../types';
 import { api } from '../utils/api';
+import { usePlayerStore } from '../stores/playerStore';
 
 export interface SpectralBands {
   subBass: number;   // 20 - 60 Hz
@@ -110,7 +111,7 @@ class SingularityEngine {
 
       this.isInitialized = true;
       this.startTelemetryLoop();
-      console.log(`[SingularityEngine v${this.version}] Master Engine Online & DSP Telemetry Active 🚀`);
+      console.log(`[SingularityEngine v${this.version}] Master Engine Online & DSP Telemetry Active`);
     } catch (err) {
       console.error('[SingularityEngine] Initialization failed:', err);
     }
@@ -121,6 +122,16 @@ class SingularityEngine {
    */
   private startTelemetryLoop = () => {
     const loop = () => {
+      // Throttle and sleep when playback is paused or tab is hidden to conserve CPU
+      const isPlaying = usePlayerStore.getState().isPlaying;
+      if (!isPlaying || document.hidden) {
+        this.smoothedRms = 0;
+        this.smoothedPeak = 0;
+        this.isBeat = false;
+        setTimeout(loop, 250);
+        return;
+      }
+
       const now = performance.now();
       const startWork = performance.now();
 
@@ -134,7 +145,7 @@ class SingularityEngine {
 
       // Real-time DSP Processing if Analyser is available
       const analyser = audioEngine.getAnalyser();
-      if (analyser && !document.hidden) {
+      if (analyser) {
         if (this.freqDataBuffer.length !== analyser.frequencyBinCount) {
           const binCount = analyser.frequencyBinCount;
           this.freqDataBuffer = new Uint8Array(binCount);

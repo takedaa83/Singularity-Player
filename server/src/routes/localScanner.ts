@@ -50,12 +50,35 @@ function scanDirectoryRecursively(dirPath: string, fileList: string[] = []): str
 router.post('/scan-folder', async (req: Request, res: Response) => {
   const { folderPath } = req.body as { folderPath: string };
 
-  if (!folderPath || typeof folderPath !== 'string') {
+  if (!folderPath || typeof folderPath !== 'string' || folderPath.includes('\0')) {
     res.status(400).json({ error: 'Valid folderPath string is required' });
     return;
   }
 
-  const cleanPath = path.normalize(folderPath.trim());
+  const cleanPath = path.resolve(folderPath.trim());
+
+  // Prevent recursive scanning of root drives or system folders
+  const rootRegex = /^[a-zA-Z]:\\?$/;
+  if (cleanPath === '/' || cleanPath === '\\' || rootRegex.test(cleanPath)) {
+    res.status(400).json({ error: 'Scanning an entire drive root is not permitted. Please select a specific music folder.' });
+    return;
+  }
+
+  const lowerClean = cleanPath.toLowerCase();
+  const blockedPrefixes = [
+    'c:\\windows',
+    'c:\\program files',
+    'c:\\program files (x86)',
+    '/etc',
+    '/proc',
+    '/sys',
+    '/dev',
+  ];
+  if (blockedPrefixes.some((prefix) => lowerClean === prefix || lowerClean.startsWith(prefix + '\\') || lowerClean.startsWith(prefix + '/'))) {
+    res.status(403).json({ error: 'Access to system directory is forbidden' });
+    return;
+  }
+
   if (!fs.existsSync(cleanPath)) {
     res.status(404).json({ error: `Directory does not exist on PC: ${cleanPath}` });
     return;

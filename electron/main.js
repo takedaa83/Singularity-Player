@@ -6,16 +6,25 @@ const https = require('https');
 const { fork, spawn } = require('child_process');
 const { DiscordRpcClient } = require('./discordRpc');
 
-// Optimize background CPU, GPU & memory consumption
-app.commandLine.appendSwitch('disable-renderer-backgrounding', 'false');
-app.commandLine.appendSwitch('disable-background-timer-throttling', 'false');
-app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
+// Explicit Windows Application User Model ID ensures Windows taskbar and task manager
+// group all windows, helper threads, and child processes under one unified application entry.
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.singularity.musicplayer');
+}
+
+// Optimize background CPU, GPU & memory consumption and avoid extra utility processes
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512');
+app.commandLine.appendSwitch('disable-breakpad');
+app.commandLine.appendSwitch('disable-crash-reporter');
+app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess');
+app.commandLine.appendSwitch('disable-gpu-process-for-dx12-info-collection');
 
 // Ensure Single Instance Lock
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
+  console.log('[Electron Main] Another instance is already running. Exiting.');
   app.quit();
+  process.exit(0);
 }
 
 let mainWindow = null;
@@ -25,6 +34,35 @@ let tray = null;
 let serverProcess = null;
 let discordRpc = null;
 let powerSaveId = null;
+
+function getAppIconPath() {
+  const candidates = [
+    path.join(process.resourcesPath, 'app.asar.unpacked', 'build', 'icon.ico'),
+    path.join(process.resourcesPath, 'app.asar.unpacked', 'build', 'icon.png'),
+    path.join(process.resourcesPath, 'build', 'icon.ico'),
+    path.join(process.resourcesPath, 'build', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(process.resourcesPath, 'app.asar.unpacked', 'client', 'dist', 'icon-192.png'),
+    path.join(process.resourcesPath, 'app.asar.unpacked', 'client', 'public', 'icon-192.png'),
+    path.join(__dirname, '..', 'client', 'dist', 'icon-192.png'),
+    path.join(__dirname, '..', 'client', 'public', 'icon-192.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+function getAppIcon() {
+  const iconPath = getAppIconPath();
+  if (iconPath) {
+    try {
+      const img = nativeImage.createFromPath(iconPath);
+      if (!img.isEmpty()) return img;
+    } catch (e) {
+      console.warn('[Electron Main] Error creating nativeImage from path:', iconPath, e);
+    }
+  }
+  return null;
+}
 
 function updatePowerSaveState(isPlaying) {
   if (isPlaying && powerSaveId === null) {
@@ -106,11 +144,7 @@ function startInternalServer() {
  * Creates the animated Splash Screen window shown during startup.
  */
 function createSplashWindow() {
-  const iconCandidates = [
-    path.join(__dirname, '..', 'build', 'icon.png'),
-    path.join(__dirname, '..', 'client', 'public', 'favicon.svg'),
-  ];
-  const iconPath = iconCandidates.find((p) => fs.existsSync(p));
+  const iconPath = getAppIconPath();
 
   splashWindow = new BrowserWindow({
     width: 660,
@@ -183,11 +217,7 @@ function closeSplashAndShowMain() {
  * Creates the primary Frameless BrowserWindow.
  */
 function createMainWindow() {
-  const iconCandidates = [
-    path.join(__dirname, '..', 'build', 'icon.png'),
-    path.join(__dirname, '..', 'client', 'public', 'favicon.svg'),
-  ];
-  const iconPath = iconCandidates.find((p) => fs.existsSync(p));
+  const iconPath = getAppIconPath();
 
   mainWindow = new BrowserWindow({
     width: 1360,
@@ -204,7 +234,8 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      webSecurity: false
+      webSecurity: true,
+      backgroundThrottling: true
     }
   });
 
@@ -231,8 +262,8 @@ function createMainWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
-    // Give the cinematic splash room to breathe
-    const MINIMUM_SPLASH_MS = 6200;
+    // Graceful splash screen timing
+    const MINIMUM_SPLASH_MS = 2200;
     const elapsed = Date.now() - splashStartTime;
     const remaining = Math.max(0, MINIMUM_SPLASH_MS - elapsed);
     setTimeout(() => {
@@ -254,6 +285,19 @@ function createMainWindow() {
     if (!app.isQuitting) {
       event.preventDefault();
       mainWindow.hide();
+      if (!tray) {
+        setupSystemTray();
+      } else {
+        updateTrayMenu();
+      }
+      if (process.platform === 'win32' && tray) {
+        try {
+          tray.displayBalloon({
+            title: 'Singularity Player',
+            content: 'Singularity Player is running in the background tray and continuing playback.'
+          });
+        } catch (balloonErr) {}
+      }
     }
   });
 
@@ -297,35 +341,56 @@ function toggleMiniPlayerWindow() {
   });
 }
 
-/**
- * Creates and updates the System Tray icon and context menu.
- */
 function setupSystemTray() {
-  const iconPath = path.join(__dirname, '..', 'client', 'public', 'favicon.svg');
-  if (!fs.existsSync(iconPath)) return;
+  if (tray) return;
 
-  const trayIcon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
-  tray = new Tray(trayIcon);
-  tray.setToolTip('Singularity Music Player');
+  try {
+    const iconPath = getAppIconPath();
+    let trayIcon = null;
 
-  updateTrayMenu();
-
-  tray.on('click', () => {
-    if (mainWindow) {
-      if (mainWindow.isVisible()) {
-        mainWindow.focus();
-      } else {
-        mainWindow.show();
+    if (iconPath) {
+      try {
+        const candidateImg = nativeImage.createFromPath(iconPath);
+        if (!candidateImg.isEmpty()) {
+          trayIcon = candidateImg.resize({ width: 16, height: 16 });
+        }
+      } catch (iconErr) {
+        console.warn('[Electron Main] Failed to resize native image for tray:', iconErr);
       }
     }
-  });
 
-  tray.on('double-click', () => {
-    if (mainWindow) {
-      mainWindow.show();
-      mainWindow.focus();
+    if (!trayIcon) {
+      // Guaranteed 16x16 RGBA PNG fallback
+      const fallbackPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAZElEQVR4nGNgGJ7gPwMDAxMT0/9/cGAE5uPDIAxTBwI4Nf5nIA4w4NOEzY8Yw4k1kHAYwAejBqAGoIbBqAGoYTBqAGoYjBqAGgajBqCGgahhAEyTEWEYjDhhGMzG4uPjg0s/V1EAAL3NPP+gN1GkAAAAAElFTkSuQmCC',
+        'base64'
+      );
+      trayIcon = nativeImage.createFromBuffer(fallbackPng);
     }
-  });
+
+    tray = new Tray(trayIcon);
+    tray.setToolTip('Singularity Player');
+
+    updateTrayMenu();
+
+    tray.on('click', () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+
+    tray.on('double-click', () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+  } catch (err) {
+    console.error('[Electron Main] setupSystemTray error:', err);
+  }
 }
 
 function updateTrayMenu() {
@@ -339,26 +404,27 @@ function updateTrayMenu() {
     { label: trackLabel, enabled: false },
     { type: 'separator' },
     {
-      label: currentTrackState.isPlaying ? '⏸ Pause' : '▶ Play',
+      label: currentTrackState.isPlaying ? 'Pause' : 'Play',
       click: () => sendMediaControl('play-pause')
     },
     {
-      label: '⏭ Next Track',
+      label: 'Next Track',
       click: () => sendMediaControl('next')
     },
     {
-      label: '⏮ Previous Track',
+      label: 'Previous Track',
       click: () => sendMediaControl('previous')
     },
     { type: 'separator' },
     {
-      label: '🪟 Toggle Mini-Player',
+      label: 'Toggle Mini-Player',
       click: () => toggleMiniPlayerWindow()
     },
     {
-      label: '✨ Open Singularity Player',
+      label: 'Open Singularity Player',
       click: () => {
         if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
           mainWindow.show();
           mainWindow.focus();
         }
@@ -366,10 +432,14 @@ function updateTrayMenu() {
     },
     { type: 'separator' },
     {
-      label: '❌ Quit',
+      label: 'Quit Singularity',
       click: () => {
         app.isQuitting = true;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.destroy();
+        }
         app.quit();
+        process.exit(0);
       }
     }
   ]);
@@ -385,9 +455,8 @@ function setupThumbarButtons() {
 
   try {
     const isPlaying = currentTrackState.isPlaying;
-    const playPauseIcon = nativeImage.createFromPath(
-      path.join(__dirname, '..', 'client', 'public', 'favicon.svg')
-    ).resize({ width: 16, height: 16 });
+    const icon = getAppIcon();
+    const playPauseIcon = icon ? icon.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
 
     mainWindow.setThumbarButtons([
       {
@@ -530,41 +599,85 @@ ipcMain.on('player:state-update', (_, state) => {
 // Native In-App Updater (Desktop)
 // ----------------------------------------------------
 
-function downloadFileWithRedirects(url, destPath, onProgress) {
-  return new Promise((resolve, reject) => {
-    const file = fs.createWriteStream(destPath);
-    function makeRequest(currentUrl) {
-      https.get(currentUrl, { headers: { 'User-Agent': 'Singularity-Player-Desktop' } }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return makeRequest(res.headers.location);
-        }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`Download failed with HTTP ${res.statusCode}`));
-        }
+async function downloadFileWithRedirects(downloadUrl, destPath, onProgress) {
+  let parsed;
+  try {
+    parsed = new URL(downloadUrl);
+  } catch (err) {
+    throw new Error(`Invalid URL format: ${downloadUrl}`);
+  }
 
-        const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
-        let downloadedBytes = 0;
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Insecure download protocol: HTTPS is required');
+  }
 
-        res.on('data', (chunk) => {
-          downloadedBytes += chunk.length;
-          if (totalBytes > 0 && onProgress) {
-            const percent = Math.min(100, Math.round((downloadedBytes / totalBytes) * 100));
-            onProgress({ percent, downloadedBytes, totalBytes });
-          }
-        });
+  const allowedHosts = ['github.com', 'objects.githubusercontent.com'];
+  if (!allowedHosts.includes(parsed.hostname)) {
+    throw new Error(`Untrusted host for update download: ${parsed.hostname}`);
+  }
 
-        res.pipe(file);
-        file.on('finish', () => {
-          file.close(() => resolve(destPath));
-        });
-      }).on('error', (err) => {
-        fs.unlink(destPath, () => {});
-        reject(err);
-      });
-    }
+  const updatesDir = path.dirname(destPath);
+  if (!fs.existsSync(updatesDir)) {
+    fs.mkdirSync(updatesDir, { recursive: true });
+  }
 
-    makeRequest(url);
+  if (fs.existsSync(destPath)) {
+    try { fs.unlinkSync(destPath); } catch {}
+  }
+
+  const response = await fetch(downloadUrl, {
+    headers: {
+      'User-Agent': 'Singularity-Player-Desktop',
+      'Accept': 'application/octet-stream, */*'
+    },
+    redirect: 'follow'
   });
+
+  if (!response.ok) {
+    throw new Error(`Download failed with HTTP ${response.status}: ${response.statusText}`);
+  }
+
+  const totalBytes = parseInt(response.headers.get('content-length') || '0', 10);
+  const fileStream = fs.createWriteStream(destPath);
+  let downloadedBytes = 0;
+
+  if (!response.body) {
+    throw new Error('Response body is empty');
+  }
+
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        downloadedBytes += value.length;
+        fileStream.write(Buffer.from(value));
+        const percent = totalBytes > 0
+          ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
+          : Math.min(99, Math.round(downloadedBytes / 1024 / 1024));
+        if (onProgress) {
+          onProgress({ percent, downloadedBytes, totalBytes });
+        }
+      }
+    }
+  } finally {
+    await new Promise((resolve, reject) => {
+      fileStream.end(() => resolve());
+      fileStream.on('error', reject);
+    });
+  }
+
+  const stats = fs.statSync(destPath);
+  if (stats.size < 1024 * 1024) {
+    try { fs.unlinkSync(destPath); } catch {}
+    throw new Error(`Downloaded installer is incomplete (${stats.size} bytes)`);
+  }
+
+  if (onProgress) {
+    onProgress({ percent: 100, downloadedBytes: stats.size, totalBytes: stats.size });
+  }
+  return destPath;
 }
 
 ipcMain.handle('updater:download-and-install', async (_, downloadUrl) => {
@@ -575,14 +688,14 @@ ipcMain.handle('updater:download-and-install', async (_, downloadUrl) => {
     }
     const destPath = path.join(updatesDir, 'SingularityPlayerSetup.exe');
 
-    console.log('[Native Updater] Downloading latest release from:', downloadUrl);
+    console.log('[Native Updater] Downloading release binary from:', downloadUrl);
     await downloadFileWithRedirects(downloadUrl, destPath, (progress) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('updater:progress', progress);
       }
     });
 
-    console.log('[Native Updater] Download complete:', destPath);
+    console.log('[Native Updater] Download successfully finished:', destPath);
     return { success: true, installerPath: destPath };
   } catch (err) {
     console.error('[Native Updater] Download failed:', err);
@@ -594,13 +707,28 @@ ipcMain.on('updater:restart-and-install', () => {
   const updatesDir = path.join(app.getPath('userData'), 'updates');
   const installerPath = path.join(updatesDir, 'SingularityPlayerSetup.exe');
   if (fs.existsSync(installerPath)) {
-    console.log('[Native Updater] Launching installer and shutting down app:', installerPath);
+    console.log('[Native Updater] Launching setup installer and shutting down app:', installerPath);
     try {
-      spawn(installerPath, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+      const child = spawn(installerPath, ['--force-run'], {
+        detached: true,
+        stdio: 'ignore'
+      });
+      child.unref();
     } catch (e) {
-      spawn(installerPath, [], { detached: true, stdio: 'ignore' }).unref();
+      console.warn('[Native Updater] Detached spawn with flag failed, retrying plain spawn:', e);
+      try {
+        spawn(installerPath, [], { detached: true, stdio: 'ignore' }).unref();
+      } catch (err) {}
     }
-    app.quit();
+
+    app.isQuitting = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.destroy();
+    }
+    setTimeout(() => {
+      app.quit();
+      process.exit(0);
+    }, 400);
   }
 });
 
@@ -614,6 +742,10 @@ app.on('second-instance', () => {
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
   }
+});
+
+app.on('before-quit', () => {
+  app.isQuitting = true;
 });
 
 let splashStartTime = Date.now();
@@ -649,6 +781,17 @@ app.on('will-quit', () => {
       serverProcess.kill();
     } catch {}
   }
+  try {
+    const candidates = [
+      path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'dist', 'services', 'processPool.js'),
+      path.join(__dirname, '..', 'server', 'dist', 'services', 'processPool.js'),
+    ];
+    const poolPath = candidates.find((p) => fs.existsSync(p));
+    if (poolPath) {
+      const { ytdlpPool } = require(poolPath);
+      ytdlpPool?.shutdownAll?.();
+    }
+  } catch (err) {}
 });
 
 app.on('window-all-closed', () => {
