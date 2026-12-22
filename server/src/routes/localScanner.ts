@@ -1,11 +1,33 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import * as musicMetadata from 'music-metadata';
+import { MetadataService } from '../services/metadataService';
 
 const router = Router();
 
 const SUPPORTED_EXTENSIONS = new Set(['.mp3', '.m4a', '.flac', '.wav', '.ogg', '.aac', '.opus']);
+const MAX_SCAN_LIMIT = 500;
+const MAX_SCAN_DEPTH = 12;
+const PARSE_CONCURRENCY = 6;
+
+function getMimeType(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case '.flac': return 'audio/flac';
+    case '.wav': return 'audio/wav';
+    case '.ogg':
+    case '.opus': return 'audio/ogg';
+    case '.m4a':
+    case '.aac': return 'audio/mp4';
+    default: return 'audio/mpeg';
+  }
+}
+
+function isLoopbackRequest(req: Request): boolean {
+  const addr = (req.socket?.remoteAddress || req.ip || '').toLowerCase();
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
 
 interface ScannedTrack {
   id: string;
@@ -21,15 +43,21 @@ interface ScannedTrack {
   addedAt: number;
 }
 
-function scanDirectoryRecursively(dirPath: string, fileList: string[] = []): string[] {
+async function scanDirectoryRecursively(
+  dirPath: string,
+  fileList: string[] = [],
+  depth = 0
+): Promise<string[]> {
+  if (depth > MAX_SCAN_DEPTH || fileList.length >= MAX_SCAN_LIMIT) {
+    return fileList;
+  }
   try {
-    if (!fs.existsSync(dirPath)) return fileList;
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
     for (const entry of entries) {
+      if (fileList.length >= MAX_SCAN_LIMIT) break;
       const fullPath = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        scanDirectoryRecursively(fullPath, fileList);
+        await scanDirectoryRecursively(fullPath, fileList, depth + 1);
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (SUPPORTED_EXTENSIONS.has(ext)) {
@@ -48,6 +76,11 @@ function scanDirectoryRecursively(dirPath: string, fileList: string[] = []): str
  * Scans a local PC folder path for audio tracks and returns parsed metadata.
  */
 router.post('/scan-folder', async (req: Request, res: Response) => {
+  if (process.env.ALLOW_LOCAL_FS_API !== 'true' && !isLoopbackRequest(req)) {
+    res.status(403).json({ error: 'Local folder scanning is restricted to localhost/desktop mode' });
+    return;
+  }
+
   const { folderPath } = req.body as { folderPath: string };
 
   if (!folderPath || typeof folderPath !== 'string' || folderPath.includes('\0')) {
@@ -55,7 +88,13 @@ router.post('/scan-folder', async (req: Request, res: Response) => {
     return;
   }
 
-  const cleanPath = path.resolve(folderPath.trim());
+  let cleanPath = path.resolve(folderPath.trim());
+  try {
+    cleanPath = await fs.promises.realpath(cleanPath);
+  } catch {
+    res.status(404).json({ error: `Directory does not exist on PC: ${cleanPath}` });
+    return;
+  }
 
   // Prevent recursive scanning of root drives or system folders
   const rootRegex = /^[a-zA-Z]:\\?$/;
@@ -73,28 +112,25 @@ router.post('/scan-folder', async (req: Request, res: Response) => {
     '/proc',
     '/sys',
     '/dev',
+    '/root',
+    '/var',
   ];
   if (blockedPrefixes.some((prefix) => lowerClean === prefix || lowerClean.startsWith(prefix + '\\') || lowerClean.startsWith(prefix + '/'))) {
     res.status(403).json({ error: 'Access to system directory is forbidden' });
     return;
   }
 
-  if (!fs.existsSync(cleanPath)) {
-    res.status(404).json({ error: `Directory does not exist on PC: ${cleanPath}` });
-    return;
-  }
-
   console.log(`[Local Scanner] Starting scan of local PC folder: ${cleanPath}`);
-  const audioFiles = scanDirectoryRecursively(cleanPath);
+  const audioFiles = await scanDirectoryRecursively(cleanPath);
   console.log(`[Local Scanner] Found ${audioFiles.length} supported audio files in ${cleanPath}`);
 
   const tracks: ScannedTrack[] = [];
-  const MAX_SCAN_LIMIT = 500; // Cap to 500 tracks per batch for fast response
-  const targetFiles = audioFiles.slice(0, MAX_SCAN_LIMIT);
+  let cursor = 0;
 
-  for (const filePath of targetFiles) {
+  const parseOne = async (filePath: string): Promise<ScannedTrack | null> => {
     try {
       const fileName = path.basename(filePath);
+      const ext = path.extname(fileName).toLowerCase();
       let title = path.parse(fileName).name;
       let artist = 'Unknown Artist';
       let album = 'Local Audio';
@@ -110,31 +146,42 @@ router.post('/scan-folder', async (req: Request, res: Response) => {
 
         if (metadata.common.picture && metadata.common.picture.length > 0) {
           const pic = metadata.common.picture[0];
-          coverArtUrl = `data:${pic.format};base64,${pic.data.toString('base64')}`;
+          if (pic.data && pic.data.length <= 5 * 1024 * 1024) {
+            coverArtUrl = await MetadataService.saveCoverArt(pic.data, pic.format);
+          }
         }
-      } catch (metaErr) {
+      } catch {
         // Fallback to filename title if tag parsing fails
       }
 
-      const relativeStreamPath = `/api/stream/local?path=${encodeURIComponent(filePath)}`;
-
-      tracks.push({
-        id: `local-${Buffer.from(filePath).toString('hex').substring(0, 16)}`,
+      const idHash = crypto.createHash('sha256').update(filePath).digest('hex').slice(0, 16);
+      return {
+        id: `local-${idHash}`,
         title,
         artist,
         album,
         duration,
-        mimeType: 'audio/mpeg',
-        streamUrl: relativeStreamPath,
+        mimeType: getMimeType(ext),
+        streamUrl: `/api/stream/local?path=${encodeURIComponent(filePath)}`,
         coverArtUrl,
         filePath,
         source: 'local',
         addedAt: Date.now(),
-      });
+      };
     } catch (err) {
       console.warn(`[Local Scanner] Error parsing ${filePath}:`, err);
+      return null;
     }
-  }
+  };
+
+  const workers = Array.from({ length: Math.min(PARSE_CONCURRENCY, audioFiles.length) }, async () => {
+    while (cursor < audioFiles.length) {
+      const idx = cursor++;
+      const parsed = await parseOne(audioFiles[idx]);
+      if (parsed) tracks.push(parsed);
+    }
+  });
+  await Promise.all(workers);
 
   res.json({
     folderPath: cleanPath,

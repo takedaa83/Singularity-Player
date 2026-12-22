@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
   IconButton,
   Typography,
-  Tooltip,
 } from '@mui/material';
 import {
   X,
@@ -13,10 +12,8 @@ import {
   Check,
   Globe,
   Lock,
-  Download,
   FileJson,
   Music,
-  Sparkles,
 } from 'lucide-react';
 import { Playlist, Track } from '../../types';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
@@ -45,12 +42,23 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
   const [isPublic, setIsPublic] = useState(playlist.isPublic ?? false);
   const [copied, setCopied] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setIsPublic(playlist.isPublic ?? false);
+  }, [playlist.id, playlist.isPublic]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const totalDurationSeconds = tracks.reduce((acc, t) => acc + (t.duration || 0), 0);
 
-  // Generate share code / URL
+  // Generate share code / HashRouter-compatible URL
   const shareCode = playlist.shareCode || playlist.id.slice(0, 8).toUpperCase();
-  const shareUrl = `${window.location.origin}/#playlist=${playlist.id}`;
+  const shareUrl = `${window.location.origin}/#/playlist/${encodeURIComponent(playlist.id)}`;
 
   const handleToggleVisibility = async () => {
     setIsUpdating(true);
@@ -79,11 +87,16 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
 
   const handleCopyLink = () => {
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(shareUrl).then(() => {
-        setCopied(true);
-        toast('Share link copied to clipboard!', 'success');
-        setTimeout(() => setCopied(false), 2500);
-      });
+      navigator.clipboard.writeText(shareUrl)
+        .then(() => {
+          setCopied(true);
+          toast('Share link copied to clipboard!', 'success');
+          if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = window.setTimeout(() => setCopied(false), 2500);
+        })
+        .catch(() => {
+          toast('Failed to copy link to clipboard', 'error');
+        });
     } else {
       toast('Clipboard not available', 'error');
     }
@@ -110,7 +123,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
       a.href = url;
       a.download = `${playlist.name.replace(/[^a-z0-9_-]/gi, '_')}_playlist.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
       toast('Playlist exported as JSON', 'success');
     } catch (err) {
       console.error('Export JSON failed:', err);
@@ -132,7 +145,7 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
       a.href = url;
       a.download = `${playlist.name.replace(/[^a-z0-9_-]/gi, '_')}.m3u`;
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
       toast('Playlist exported as M3U file', 'success');
     } catch (err) {
       console.error('Export M3U failed:', err);
@@ -146,15 +159,17 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
       onClose={onClose}
       maxWidth="sm"
       fullWidth
-      PaperProps={{
-        sx: {
-          background: 'linear-gradient(180deg, #13161f 0%, #0c0e14 100%)',
-          borderRadius: '20px',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8), 0 0 1px 1px rgba(255, 255, 255, 0.08)',
-          color: '#ffffff',
-          overflow: 'hidden',
-          m: 2,
+      slotProps={{
+        paper: {
+          sx: {
+            background: 'linear-gradient(180deg, #13161f 0%, #0c0e14 100%)',
+            borderRadius: '20px',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8), 0 0 1px 1px rgba(255, 255, 255, 0.08)',
+            color: '#ffffff',
+            overflow: 'hidden',
+            m: 2,
+          },
         },
       }}
     >

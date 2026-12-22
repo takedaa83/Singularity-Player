@@ -6,10 +6,11 @@ const router = Router();
 
 // GET /api/lyrics?track=...&artist=...&album=...&duration=...
 router.get('/', async (req: Request, res: Response) => {
-  const track = req.query.track as string;
-  const artist = req.query.artist as string;
-  const album = req.query.album as string | undefined;
-  const duration = req.query.duration ? parseFloat(req.query.duration as string) : undefined;
+  const track = typeof req.query.track === 'string' ? req.query.track.trim() : '';
+  const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+  const album = typeof req.query.album === 'string' ? req.query.album.trim() : undefined;
+  const parsedDuration = typeof req.query.duration === 'string' ? parseFloat(req.query.duration) : undefined;
+  const duration = parsedDuration !== undefined && Number.isFinite(parsedDuration) && parsedDuration >= 0 ? parsedDuration : undefined;
 
   if (!track || !artist) {
     res.status(400).json({ error: 'track and artist parameters are required' });
@@ -29,25 +30,36 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
+const MAX_LYRICS_FIELD_LENGTH = 512 * 1024; // 512 KB cap per lyrics field
+
 // POST /api/lyrics/save
 router.post('/save', async (req: Request, res: Response) => {
   const { track, artist, syncedLyrics, plainLyrics, albumName, duration } = req.body;
 
-  if (!track || !artist) {
+  if (typeof track !== 'string' || !track.trim() || typeof artist !== 'string' || !artist.trim()) {
     res.status(400).json({ error: 'track and artist are required' });
+    return;
+  }
+
+  if (
+    (typeof syncedLyrics === 'string' && syncedLyrics.length > MAX_LYRICS_FIELD_LENGTH) ||
+    (typeof plainLyrics === 'string' && plainLyrics.length > MAX_LYRICS_FIELD_LENGTH)
+  ) {
+    res.status(413).json({ error: 'Lyrics payload exceeds maximum allowed size' });
     return;
   }
 
   try {
     const data = {
-      syncedLyrics: syncedLyrics || null,
-      plainLyrics: plainLyrics || null,
-      trackName: track,
-      artistName: artist,
-      albumName: albumName || '',
-      duration: duration || 0
+      syncedLyrics: typeof syncedLyrics === 'string' ? syncedLyrics : null,
+      plainLyrics: typeof plainLyrics === 'string' ? plainLyrics : null,
+      provider: 'manual',
+      trackName: track.trim(),
+      artistName: artist.trim(),
+      albumName: typeof albumName === 'string' ? albumName : '',
+      duration: typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : 0
     };
-    await saveLyrics(track, artist, data);
+    await saveLyrics(data.trackName, data.artistName, data);
     res.json({ success: true, message: 'Lyrics saved successfully' });
   } catch (error) {
     console.error('[Lyrics Route] Save error:', error);

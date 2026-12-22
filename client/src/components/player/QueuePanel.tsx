@@ -39,7 +39,7 @@ interface SortableQueueItemProps {
   formatDuration: (time: number) => string;
 }
 
-const SortableQueueItem: React.FC<SortableQueueItemProps> = ({
+const SortableQueueItem: React.FC<SortableQueueItemProps> = React.memo(({
   track,
   idx,
   isActive,
@@ -91,6 +91,8 @@ const SortableQueueItem: React.FC<SortableQueueItemProps> = ({
             <img
               src={api.coverUrl(track.coverArtUrl, track.videoId)!}
               alt=""
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover"
               onError={(e) => {
                 const target = e.currentTarget;
@@ -132,7 +134,7 @@ const SortableQueueItem: React.FC<SortableQueueItemProps> = ({
       </div>
     </div>
   );
-};
+});
 
 export const QueuePanel: React.FC<QueuePanelProps> = ({ onClose, triggerRefresh }) => {
   const queue = usePlayerStore(state => state.queue);
@@ -148,7 +150,7 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({ onClose, triggerRefresh 
   const shuffle = usePlayerStore(state => state.shuffle);
   const smartShuffle = usePlayerStore(state => state.smartShuffle || false);
   const toggleShuffle = usePlayerStore(state => state.toggleShuffle);
-  const toggleSmartShuffle = usePlayerStore(state => state.toggleSmartShuffle || (() => {}));
+  const toggleSmartShuffle = usePlayerStore(state => state.toggleSmartShuffle);
   const { savePlaylist } = useLibraryDB();
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
@@ -205,6 +207,11 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({ onClose, triggerRefresh 
   };
 
 
+
+  const sortableIds = React.useMemo(
+    () => queue.map((track, idx) => `${track.id}-${idx}`),
+    [queue]
+  );
 
   return (
     <>
@@ -348,7 +355,7 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({ onClose, triggerRefresh 
             <div className="px-3 py-12 text-xs text-neutral-500 italic text-center">Queue is empty</div>
           ) : (
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-              <SortableContext items={queue.map((track, idx) => `${track.id}-${idx}`)} strategy={verticalListSortingStrategy}>
+              <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
                 <div className="flex flex-col gap-1.5 pb-4">
                   {queue.map((track, idx) => {
                     const isActive = idx === activeQueueIndex;
@@ -357,7 +364,10 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({ onClose, triggerRefresh 
                     const isFirstAuto = isAuto && (!prevTrack || (!prevTrack.isAutoQueued && prevTrack.queuedBy !== 'auto'));
 
                     return (
-                      <React.Fragment key={`${track.id}-${idx}`}>
+                      <div
+                        key={sortableIds[idx]}
+                        style={{ contentVisibility: 'auto', containIntrinsicSize: '0 58px' }}
+                      >
                         {isFirstAuto && idx > activeQueueIndex && (
                           <div className="flex items-center gap-1.5 pt-3 pb-1 px-1 text-[10px] font-semibold text-indigo-400/90 tracking-wider uppercase">
                             <Sparkles className="w-3 h-3 text-indigo-400 animate-pulse" />
@@ -372,7 +382,7 @@ export const QueuePanel: React.FC<QueuePanelProps> = ({ onClose, triggerRefresh 
                           onRemove={() => removeFromQueue(idx)}
                           formatDuration={formatDuration}
                         />
-                      </React.Fragment>
+                      </div>
                     );
                   })}
                 </div>

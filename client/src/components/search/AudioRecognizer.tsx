@@ -29,9 +29,11 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
   const pcmChunksRef = useRef<Float32Array[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
   const animationFrameRef = useRef<number | null>(null);
+  const finishingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  const { addToast } = useToastStore();
-  const { playTrack } = usePlayerStore();
+  const addToast = useToastStore((s) => s.addToast);
+  const playTrack = usePlayerStore((s) => s.playTrack);
 
   const maxDurationSeconds = 10;
   const sampleRate = 16000;
@@ -44,6 +46,7 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
   }, []);
 
   async function startRecording() {
+    finishingRef.current = false;
     pcmChunksRef.current = [];
     setProgress(0);
     setIsRecording(true);
@@ -123,6 +126,8 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
   }
 
   function handleFinishRecording() {
+    if (finishingRef.current) return;
+    finishingRef.current = true;
     setIsRecording(false);
     setIsProcessing(true);
     stopRecordingAndCleanup();
@@ -130,6 +135,10 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
   }
 
   function stopRecordingAndCleanup() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
     if (recordingTimerRef.current) {
       clearTimeout(recordingTimerRef.current);
       recordingTimerRef.current = null;
@@ -139,6 +148,7 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
       animationFrameRef.current = null;
     }
     if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
       processorRef.current.disconnect();
       processorRef.current = null;
     }
@@ -186,8 +196,11 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
       const signature = generateShazamSignature(int16Pcm);
       const durationMs = Math.round((totalLength / sampleRate) * 1000);
 
-      // 4. Send signature to backend route
+      // 4. Send signature to backend route (cancellable)
       console.log('[AudioRecognizer] Resolving track from backend...');
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
       const response = await fetch(`${api.baseUrl}/api/search/recognize`, {
         method: 'POST',
         headers: {
@@ -196,7 +209,8 @@ export const AudioRecognizer: React.FC<AudioRecognizerProps> = ({
         body: JSON.stringify({
           signature,
           sampleDurationMs: durationMs
-        })
+        }),
+        signal: controller.signal,
       });
 
       if (response.status === 404) {

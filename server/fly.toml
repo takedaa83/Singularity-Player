@@ -20,4 +20,4 @@ primary_region = "bos"
 
 [mounts]
   source = "singularity_storage"
-  destination = "/app/uploads"
+  destination = "/app/data"

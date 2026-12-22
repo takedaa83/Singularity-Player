@@ -156,7 +156,8 @@ const SettingRow: React.FC<SettingRowProps> = ({
 // ─── Settings Page ───────────────────────────────────────────────────
 
 export const SettingsPage: React.FC = () => {
-  const { settings, updateSetting } = useSettingsStore();
+  const settings = useSettingsStore((s) => s.settings);
+  const updateSetting = useSettingsStore((s) => s.updateSetting);
   const streamingQuality = usePlayerStore(state => state.streamingQuality);
   const setStreamingQuality = usePlayerStore(state => state.setStreamingQuality);
   const {
@@ -169,10 +170,16 @@ export const SettingsPage: React.FC = () => {
   const [telemetry, setTelemetry] = useState<EngineTelemetry>(() => singularityEngine.getEngineDiagnostics());
 
   useEffect(() => {
+    const releaseTelemetry = singularityEngine.retainTelemetry();
     const timer = setInterval(() => {
-      setTelemetry(singularityEngine.getEngineDiagnostics());
-    }, 600);
-    return () => clearInterval(timer);
+      if (!document.hidden) {
+        setTelemetry(singularityEngine.getEngineDiagnostics());
+      }
+    }, 2000);
+    return () => {
+      clearInterval(timer);
+      releaseTelemetry();
+    };
   }, []);
 
   const handleThemeChange = useCallback(
@@ -1061,16 +1068,16 @@ export const SettingsPage: React.FC = () => {
               Use Local Server (http://localhost:3001)
             </Button>
             <Button
-              variant={getApiBaseUrl().includes('onrender.com') ? 'contained' : 'outlined'}
+              variant="contained"
               size="small"
               onClick={() => {
-                setApiBaseUrl('https://singularity-player-backend-av2k.onrender.com');
-                toast('Switched to Render Cloud Server', 'info');
+                setApiBaseUrl('http://localhost:8000');
+                toast('Switched to Default Local Server (http://localhost:8000)', 'info');
                 setTimeout(() => window.location.reload(), 600);
               }}
               sx={{ borderRadius: `${tokens.radius.lg}px`, textTransform: 'none' }}
             >
-              Use Render Cloud Server
+              Use Default Server (http://localhost:8000)
             </Button>
           </Box>
         </Box>
@@ -1217,7 +1224,7 @@ export const SettingsPage: React.FC = () => {
               Singularity Player
             </Typography>
             <Typography variant="caption" sx={{ color: tokens.colors.textTertiary }}>
-              Version 1.5.0 • Music Platform
+              Version {import.meta.env.VITE_APP_VERSION || '3.0.0'} • Music Platform
             </Typography>
           </Box>
           <Button

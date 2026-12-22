@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FolderSearch, Folder, Check, AlertCircle, Loader2, X, Music } from 'lucide-react';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { Track } from '../../types';
+import { api } from '../../utils/api';
 
 interface LocalFolderScannerModalProps {
   isOpen: boolean;
@@ -10,13 +11,23 @@ interface LocalFolderScannerModalProps {
 }
 
 export const LocalFolderScannerModal: React.FC<LocalFolderScannerModalProps> = ({ isOpen, onClose, onScanComplete }) => {
-  const { saveTrack } = useLibraryDB();
-  const [folderPath, setFolderPath] = useState('C:\\Users\\abc\\Music');
+  const { saveTracksBulk } = useLibraryDB();
+  const [folderPath, setFolderPath] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [scannedTracks, setScannedTracks] = useState<Track[]>([]);
 
   if (!isOpen) return null;
+
+  const canBrowseNative = typeof window !== 'undefined' && typeof window.electronAPI?.openDirectoryPicker === 'function';
+
+  const handleBrowse = async () => {
+    if (!canBrowseNative) return;
+    try {
+      const selected = await window.electronAPI?.openDirectoryPicker();
+      if (selected) setFolderPath(selected);
+    } catch {}
+  };
 
   const handleStartScan = async () => {
     if (!folderPath.trim()) return;
@@ -26,15 +37,15 @@ export const LocalFolderScannerModal: React.FC<LocalFolderScannerModalProps> = (
     setScannedTracks([]);
 
     try {
-      const res = await fetch('/api/library/scan-folder', {
+      const res = await fetch(`${api.baseUrl}/api/library/scan-folder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ folderPath: folderPath.trim() }),
       });
 
       if (!res.ok) {
-        const errorData = await res.json();
-        throw new Error(errorData.error || 'Failed to scan directory');
+        const errorData = await res.json().catch(() => null);
+        throw new Error(errorData?.error || `Failed to scan directory (HTTP ${res.status})`);
       }
 
       const data = await res.json();
@@ -42,10 +53,7 @@ export const LocalFolderScannerModal: React.FC<LocalFolderScannerModalProps> = (
 
       setStatusMessage(`Found ${data.totalFilesFound} audio files. Adding ${tracks.length} tracks to library...`);
 
-      // Save tracks to local IndexedDB library
-      for (const track of tracks) {
-        await saveTrack(track);
-      }
+      await saveTracksBulk(tracks);
 
       setScannedTracks(tracks);
       setStatusMessage(`Successfully imported ${tracks.length} tracks into your library!`);
@@ -58,8 +66,17 @@ export const LocalFolderScannerModal: React.FC<LocalFolderScannerModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-xl flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-lg w-full shadow-2xl relative flex flex-col space-y-5">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="PC Music Folder Scanner"
+      className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      <div
+        className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-lg w-full shadow-2xl relative flex flex-col space-y-5"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
@@ -73,6 +90,7 @@ export const LocalFolderScannerModal: React.FC<LocalFolderScannerModalProps> = (
           </div>
           <button
             onClick={onClose}
+            aria-label="Close scanner"
             className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-all"
           >
             <X className="w-5 h-5" />
@@ -85,13 +103,24 @@ export const LocalFolderScannerModal: React.FC<LocalFolderScannerModalProps> = (
             <Folder className="w-3.5 h-3.5 text-blue-400" />
             <span>Local PC Folder Directory Path:</span>
           </label>
-          <input
-            type="text"
-            value={folderPath}
-            onChange={(e) => setFolderPath(e.target.value)}
-            placeholder="e.g. C:\Users\abc\Music or D:\Audio\Playlists"
-            className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500 transition-all font-mono"
-          />
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={folderPath}
+              onChange={(e) => setFolderPath(e.target.value)}
+              placeholder="Enter music folder path (e.g. D:\Music or /home/user/Music)"
+              className="flex-1 px-4 py-3 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500 transition-all font-mono"
+            />
+            {canBrowseNative && (
+              <button
+                type="button"
+                onClick={handleBrowse}
+                className="px-3.5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 shrink-0"
+              >
+                Browse
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Status Area */}

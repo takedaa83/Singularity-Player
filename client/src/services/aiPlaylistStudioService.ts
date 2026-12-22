@@ -255,26 +255,34 @@ class AiPlaylistStudioService {
     minGap: number
   ): PlaylistTrackRecommendation[] {
     const result: PlaylistTrackRecommendation[] = [];
-    const recentArtists: string[] = [];
-
     const pool = [...candidates].sort((a, b) => b.matchScore - a.matchScore);
+    const used = new Uint8Array(pool.length);
+    const gap = Math.max(0, minGap);
+    const recentLastIndex = new Map<string, number>();
 
-    while (pool.length > 0) {
+    for (let step = 0; step < pool.length; step++) {
       let selectedIndex = -1;
-
       for (let i = 0; i < pool.length; i++) {
+        if (used[i]) continue;
         const artist = (pool[i].track.artist || '').toLowerCase();
-        if (!recentArtists.slice(-minGap).includes(artist)) {
+        const lastPos = recentLastIndex.get(artist);
+        if (lastPos === undefined || step - lastPos > gap) {
           selectedIndex = i;
           break;
         }
       }
-
-      if (selectedIndex === -1) selectedIndex = 0;
-
-      const chosen = pool.splice(selectedIndex, 1)[0];
+      if (selectedIndex === -1) {
+        for (let i = 0; i < pool.length; i++) {
+          if (!used[i]) {
+            selectedIndex = i;
+            break;
+          }
+        }
+      }
+      used[selectedIndex] = 1;
+      const chosen = pool[selectedIndex];
       result.push(chosen);
-      recentArtists.push((chosen.track.artist || '').toLowerCase());
+      recentLastIndex.set((chosen.track.artist || '').toLowerCase(), step);
     }
 
     return result;

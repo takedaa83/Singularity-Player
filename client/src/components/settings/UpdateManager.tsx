@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -48,19 +48,33 @@ function isSemverGreater(remote?: string, current?: string): boolean {
   }
 }
 
+interface ElectronUpdaterAPI {
+  isElectron?: boolean;
+  downloadAndInstallUpdate?: (url: string) => Promise<void>;
+  onUpdateProgress?: (cb: (p: { percent: number }) => void) => (() => void) | void;
+  restartAndInstall?: () => void;
+}
+
+function getElectronAPI(): ElectronUpdaterAPI | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { electronAPI?: ElectronUpdaterAPI }).electronAPI;
+}
+
 export const UpdateManager: React.FC = () => {
-  const { showToast } = useToast();
+  const { toast } = useToast();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [isChecking, setIsChecking] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [applyStep, setApplyStep] = useState<string>('');
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
   const [showChangelog, setShowChangelog] = useState(false);
+  const timersRef = useRef<number[]>([]);
 
-  const isElectron = typeof window !== 'undefined' && !!(window as any).electronAPI?.isElectron;
+  const electronAPI = getElectronAPI();
+  const isElectron = !!electronAPI?.isElectron;
 
-  const currentVersion = status?.currentVersion || '2.0.4';
-  const latestVersion = status?.latestVersion || '2.0.4';
+  const currentVersion = status?.currentVersion || '3.0.0';
+  const latestVersion = status?.latestVersion || '3.0.0';
   const isUpdateAvailable = isSemverGreater(latestVersion, currentVersion);
 
   useEffect(() => {
@@ -73,7 +87,11 @@ export const UpdateManager: React.FC = () => {
       handleCheck(false);
     }
 
-    return unsub;
+    return () => {
+      unsub();
+      timersRef.current.forEach((id) => clearTimeout(id));
+      timersRef.current = [];
+    };
   }, []);
 
   const handleCheck = async (force = true) => {
@@ -81,15 +99,15 @@ export const UpdateManager: React.FC = () => {
     try {
       const res = await updaterService.checkForUpdates(force);
       if (res && force) {
-        const canUpdate = isSemverGreater(res.latestVersion, res.currentVersion || '2.0.4');
+        const canUpdate = isSemverGreater(res.latestVersion, res.currentVersion || '3.0.0');
         if (canUpdate) {
-          showToast(`New update available: v${res.latestVersion}`, 'info');
+          toast(`New update available: v${res.latestVersion}`, 'info');
         } else {
-          showToast('Singularity Player is up to date!', 'success');
+          toast('Singularity Player is up to date!', 'success');
         }
       }
     } catch {
-      showToast('Failed to check for updates', 'error');
+      toast('Failed to check for updates', 'error');
     } finally {
       setIsChecking(false);
     }
@@ -100,11 +118,11 @@ export const UpdateManager: React.FC = () => {
     setIsApplying(true);
 
     // Native Desktop App updating
-    if (isElectron && (window as any).electronAPI?.downloadAndInstallUpdate) {
+    if (isElectron && electronAPI?.downloadAndInstallUpdate) {
       setApplyStep('Downloading update from GitHub release...');
       setDownloadPercent(0);
 
-      const unsubProgress = (window as any).electronAPI.onUpdateProgress((p: any) => {
+      const unsubProgress = electronAPI.onUpdateProgress?.((p) => {
         setDownloadPercent(p.percent);
         setApplyStep(`Downloading update... ${p.percent}%`);
       });
@@ -112,24 +130,26 @@ export const UpdateManager: React.FC = () => {
       try {
         const downloadUrl =
           status?.releaseDownloadUrl ||
-          `https://github.com/takedaa83/Singularity-Player/releases/latest/download/Singularity.Player.Setup.${status?.latestVersion || '2.0.4'}.exe`;
+          `https://github.com/takedaa83/Singularity-Player/releases/latest/download/Singularity.Player.Setup.${status?.latestVersion || '3.0.0'}.exe`;
 
         setApplyStep('Downloading update package...');
-        await (window as any).electronAPI.downloadAndInstallUpdate(downloadUrl);
+        await electronAPI.downloadAndInstallUpdate(downloadUrl);
         setApplyStep('Download complete! Restarting to install update...');
-        showToast('Installing update & restarting Singularity Player...', 'info');
+        toast('Installing update & restarting Singularity Player...', 'info');
 
-        setTimeout(() => {
-          (window as any).electronAPI.restartAndInstall();
-        }, 1500);
+        timersRef.current.push(
+          window.setTimeout(() => {
+            electronAPI.restartAndInstall?.();
+          }, 1500)
+        );
       } catch (err: any) {
         console.error('[UpdateManager] Desktop update error:', err);
-        showToast(err.message || 'Failed to download desktop update', 'error');
+        toast(err.message || 'Failed to download desktop update', 'error');
         setIsApplying(false);
         setApplyStep('');
         setDownloadPercent(null);
       } finally {
-        unsubProgress?.();
+        if (typeof unsubProgress === 'function') unsubProgress();
       }
       return;
     }
@@ -137,15 +157,22 @@ export const UpdateManager: React.FC = () => {
     // Web / Git pull mode
     setApplyStep('Fetching latest updates from repository...');
     try {
-      setTimeout(() => setApplyStep('Compiling optimized standalone bundle...'), 2000);
+      const stepTimer = window.setTimeout(
+        () => setApplyStep('Compiling optimized standalone bundle...'),
+        2000
+      );
+      timersRef.current.push(stepTimer);
       const res = await updaterService.applyUpdate();
+      clearTimeout(stepTimer);
       setApplyStep('Update complete! Reloading application...');
-      showToast(res.message, 'success');
-      setTimeout(() => {
-        window.location.reload();
-      }, 1500);
+      toast(res.message, 'success');
+      timersRef.current.push(
+        window.setTimeout(() => {
+          window.location.reload();
+        }, 1500)
+      );
     } catch (err: any) {
-      showToast(err.message || 'Failed to apply update', 'error');
+      toast(err.message || 'Failed to apply update', 'error');
       setIsApplying(false);
       setApplyStep('');
     }
@@ -268,7 +295,7 @@ export const UpdateManager: React.FC = () => {
             Installed Version
           </Typography>
           <Typography sx={{ color: '#fff', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
-            v{status?.currentVersion || '2.0.4'}
+            v{status?.currentVersion || '3.0.0'}
             {status?.currentCommit && (
               <Typography component="span" sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.78rem', ml: 0.8, fontFamily: 'monospace' }}>
                 ({status.currentCommit})
@@ -282,7 +309,7 @@ export const UpdateManager: React.FC = () => {
             Latest Remote
           </Typography>
           <Typography sx={{ color: isUpdateAvailable ? '#ff6b8b' : '#34d399', fontSize: '0.92rem', fontWeight: 700, mt: 0.3 }}>
-            v{status?.latestVersion || '2.0.4'}
+            v{status?.latestVersion || '3.0.0'}
             {status?.latestCommit && (
               <Typography component="span" sx={{ color: 'rgba(255, 255, 255, 0.4)', fontSize: '0.78rem', ml: 0.8, fontFamily: 'monospace' }}>
                 ({status.latestCommit})
@@ -465,12 +492,14 @@ export const UpdateManager: React.FC = () => {
         onClose={() => setShowChangelog(false)}
         maxWidth="md"
         fullWidth
-        PaperProps={{
-          sx: {
-            background: '#0e0d16',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            borderRadius: '20px',
-            color: '#fff',
+        slotProps={{
+          paper: {
+            sx: {
+              background: '#0e0d16',
+              border: '1px solid rgba(255, 255, 255, 0.1)',
+              borderRadius: '20px',
+              color: '#fff',
+            },
           },
         }}
       >

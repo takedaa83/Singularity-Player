@@ -6,12 +6,14 @@ import { TopBar } from './components/layout/TopBar';
 import { PlayerBar } from './components/layout/PlayerBar';
 import { UploadZone } from './components/upload/UploadZone';
 import { QueuePanel } from './components/player/QueuePanel';
-import { LyricsPanel } from './components/player/LyricsPanel';
 import { Equalizer } from './components/player/Equalizer';
 import { ToastContainer } from './components/ui/Toast';
 import { useAudioEngine, timeStore } from './hooks/useAudioEngine';
 import { useAmbientColor } from './hooks/useAmbientColor';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useTabPresence } from './hooks/useTabPresence';
+import { GlobalDropOverlay } from './components/upload/GlobalDropOverlay';
+import { KeyboardShortcutsModal } from './components/common/KeyboardShortcutsModal';
 import { usePlayerStore } from './stores/playerStore';
 import { useLibraryDB } from './hooks/useLibraryDB';
 import { X } from 'lucide-react';
@@ -40,45 +42,44 @@ const BatchDownloadsPage = lazy(() => import('./components/downloads/BatchDownlo
 const SpotifyImportModal = lazy(() => import('./components/library/SpotifyImportModal').then(m => ({ default: m.SpotifyImportModal })));
 const TimeCapsuleView = lazy(() => import('./components/stats/TimeCapsuleView').then(m => ({ default: m.TimeCapsuleView })));
 
-import { Visualizer3D } from './components/visualizer/Visualizer3D';
-import { VibeMatrixModal } from './components/discovery/VibeMatrixModal';
-import { LocalFolderScannerModal } from './components/library/LocalFolderScannerModal';
-import { FocusModeModal } from './components/player/FocusModeModal';
-import { MusicalDnaModal } from './components/analytics/MusicalDnaModal';
-import { MusicQuizModal } from './components/stats/MusicQuizModal';
-import { MetadataRepairModal } from './components/library/MetadataRepairModal';
-import { StemSeparatorModal } from './components/player/StemSeparatorModal';
-import { PitchHarmonizerModal } from './components/player/PitchHarmonizerModal';
-import { AiMasteringModal } from './components/player/AiMasteringModal';
-import { AiSimilarityModal } from './components/discovery/AiSimilarityModal';
-import { AiSongSuggestionsModal } from './components/discovery/AiSongSuggestionsModal';
-import { AiPlaylistStudioModal } from './components/discovery/AiPlaylistStudioModal';
-import { SimilarityGraphModal } from './components/discovery/SimilarityGraphModal';
-import { CommandPaletteModal } from './components/common/CommandPaletteModal';
-import { ListenTogetherModal } from './components/social/ListenTogetherModal';
+const LyricsPanel = lazy(() => import('./components/player/LyricsPanel').then(m => ({ default: m.LyricsPanel })));
+const Visualizer3D = lazy(() => import('./components/visualizer/Visualizer3D').then(m => ({ default: m.Visualizer3D })));
+const VibeMatrixModal = lazy(() => import('./components/discovery/VibeMatrixModal').then(m => ({ default: m.VibeMatrixModal })));
+const LocalFolderScannerModal = lazy(() => import('./components/library/LocalFolderScannerModal').then(m => ({ default: m.LocalFolderScannerModal })));
+const FocusModeModal = lazy(() => import('./components/player/FocusModeModal').then(m => ({ default: m.FocusModeModal })));
+const MusicalDnaModal = lazy(() => import('./components/analytics/MusicalDnaModal').then(m => ({ default: m.MusicalDnaModal })));
+const MusicQuizModal = lazy(() => import('./components/stats/MusicQuizModal').then(m => ({ default: m.MusicQuizModal })));
+const MetadataRepairModal = lazy(() => import('./components/library/MetadataRepairModal').then(m => ({ default: m.MetadataRepairModal })));
+const StemSeparatorModal = lazy(() => import('./components/player/StemSeparatorModal').then(m => ({ default: m.StemSeparatorModal })));
+const PitchHarmonizerModal = lazy(() => import('./components/player/PitchHarmonizerModal').then(m => ({ default: m.PitchHarmonizerModal })));
+const AiMasteringModal = lazy(() => import('./components/player/AiMasteringModal').then(m => ({ default: m.AiMasteringModal })));
+const AiSimilarityModal = lazy(() => import('./components/discovery/AiSimilarityModal').then(m => ({ default: m.AiSimilarityModal })));
+const AiSongSuggestionsModal = lazy(() => import('./components/discovery/AiSongSuggestionsModal').then(m => ({ default: m.AiSongSuggestionsModal })));
+const AiPlaylistStudioModal = lazy(() => import('./components/discovery/AiPlaylistStudioModal').then(m => ({ default: m.AiPlaylistStudioModal })));
+const SimilarityGraphModal = lazy(() => import('./components/discovery/SimilarityGraphModal').then(m => ({ default: m.SimilarityGraphModal })));
+const CommandPaletteModal = lazy(() => import('./components/common/CommandPaletteModal').then(m => ({ default: m.CommandPaletteModal })));
+const ListenTogetherModal = lazy(() => import('./components/social/ListenTogetherModal').then(m => ({ default: m.ListenTogetherModal })));
 import { singularityEngine } from './services/singularityEngine';
 
-// Page transition variants - Full smooth, velvety fluid transitions
+// Page transition variants - Snappy, fluid transitions
 const pageVariants = {
-  initial: { opacity: 0, scale: 0.992, y: 8 },
-  animate: { 
-    opacity: 1, 
-    scale: 1,
-    y: 0, 
-    transition: { 
-      duration: 0.46, 
-      ease: [0.16, 1, 0.3, 1] 
-    } 
+  initial: { opacity: 0, y: 6 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    transition: {
+      duration: 0.18,
+      ease: [0.22, 1, 0.36, 1],
+    },
   },
-  exit: { 
-    opacity: 0, 
-    scale: 0.992,
-    y: -8, 
-    transition: { 
-      duration: 0.36, 
-      ease: [0.16, 1, 0.3, 1] 
-    } 
-  }
+  exit: {
+    opacity: 0,
+    y: -4,
+    transition: {
+      duration: 0.12,
+      ease: [0.4, 0, 1, 1],
+    },
+  },
 };
 
 // Helper to calculate lighter/darker accent shades for hover/active states
@@ -133,6 +134,7 @@ export const App: React.FC = () => {
   const [showSimilarityGraph, setShowSimilarityGraph] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showListenTogether, setShowListenTogether] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -165,28 +167,34 @@ export const App: React.FC = () => {
       root.classList.remove('compact');
     }
 
-    // 3. Sync low power mode class
+    // 3. Sync low power mode class (with battery listeners & cleanup)
+    let cancelled = false;
+    let batteryObj: any = null;
+    const updateFromBattery = () => {
+      if (cancelled || !batteryObj) return;
+      if (!batteryObj.charging && batteryObj.level < 0.2) {
+        root.classList.add('low-power');
+      } else {
+        root.classList.remove('low-power');
+      }
+    };
     const applyLowPower = async () => {
       if (lowPowerMode === 'on') {
         root.classList.add('low-power');
       } else if (lowPowerMode === 'off') {
         root.classList.remove('low-power');
-      } else {
-        // Auto: check battery level if supported
-        if ('getBattery' in navigator) {
-          try {
-            const battery: any = await (navigator as any).getBattery();
-            if (!battery.charging && battery.level < 0.2) {
-              root.classList.add('low-power');
-            } else {
-              root.classList.remove('low-power');
-            }
-          } catch {
-            root.classList.remove('low-power');
-          }
-        } else {
-          root.classList.remove('low-power');
+      } else if ('getBattery' in navigator) {
+        try {
+          batteryObj = await (navigator as any).getBattery();
+          if (cancelled) return;
+          updateFromBattery();
+          batteryObj.addEventListener?.('chargingchange', updateFromBattery);
+          batteryObj.addEventListener?.('levelchange', updateFromBattery);
+        } catch {
+          if (!cancelled) root.classList.remove('low-power');
         }
+      } else {
+        root.classList.remove('low-power');
       }
     };
     applyLowPower();
@@ -204,25 +212,59 @@ export const App: React.FC = () => {
       root.style.setProperty('--primary-rgb', `${r}, ${g}, ${b}`);
     } catch {}
 
-    // 5. Boot custom SingularityEngine
-    singularityEngine.initialize();
+    return () => {
+      cancelled = true;
+      if (batteryObj) {
+        batteryObj.removeEventListener?.('chargingchange', updateFromBattery);
+        batteryObj.removeEventListener?.('levelchange', updateFromBattery);
+      }
+    };
   }, [theme, accentColor, compactMode, lowPowerMode]);
+
+  // Boot SingularityEngine once on mount
+  useEffect(() => {
+    singularityEngine.initialize();
+  }, []);
 
   // Audio engine (no longer returns currentTime/duration — uses external store)
   const { seek, getAnalyser } = useAudioEngine();
 
   // Ambient color engine — extracts dominant colors from album art for dynamic backgrounds
   useAmbientColor();
+  useTabPresence();
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const { addHistoryEntry, toggleFavorite } = useLibraryDB();
 
-  // Keyboard shortcuts — seek is now stable (useCallback-memoized)
-  useKeyboardShortcuts(seek, () => setShowCommandPalette(true));
+  // Keyboard shortcuts — power-user bindings
+  const shortcutActions = React.useMemo(() => ({
+    onOpenCommandPalette: () => setShowCommandPalette(true),
+    onToggleLyrics: () => setShowLyrics((v) => !v),
+    onToggleQueue: () => setShowQueue((v) => !v),
+    onToggleEqualizer: () => setShowEqualizer((v) => !v),
+    onToggleFavorite: () => {
+      const track = usePlayerStore.getState().currentTrack;
+      if (track) toggleFavorite(track.id).catch(() => {});
+    },
+    onToggleShortcuts: () => setShowShortcuts((v) => !v),
+  }), [toggleFavorite]);
+  useKeyboardShortcuts(seek, shortcutActions);
+
+  // Escape key closes transient drawers/modals
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showEqualizer) setShowEqualizer(false);
+      else if (showShortcuts) setShowShortcuts(false);
+      else if (mobileSidebarOpen) setMobileSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [showEqualizer, showShortcuts, mobileSidebarOpen]);
 
   // Gentle Exponential Decibel Fade-Out Sleep Timer Engine
   const sleepTimerEndTimestamp = usePlayerStore((s) => s.sleepTimerEndTimestamp);
   const setPlaying = usePlayerStore((s) => s.setPlaying);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
-  const volume = usePlayerStore((s) => s.volume);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const initialVolumeRef = useRef<number | null>(null);
 
@@ -236,7 +278,7 @@ export const App: React.FC = () => {
     }
 
     if (initialVolumeRef.current === null) {
-      initialVolumeRef.current = volume;
+      initialVolumeRef.current = usePlayerStore.getState().volume;
     }
 
     const interval = setInterval(() => {
@@ -272,13 +314,13 @@ export const App: React.FC = () => {
       const state = usePlayerStore.getState();
       switch (action) {
         case 'play-pause':
-          state.togglePlay();
+          state.setPlaying(!state.isPlaying);
           break;
         case 'next':
           state.nextTrack();
           break;
         case 'previous':
-          state.previousTrack();
+          state.prevTrack();
           break;
         case 'toggle-miniplayer':
           window.electronAPI?.toggleMiniPlayer();
@@ -331,34 +373,53 @@ export const App: React.FC = () => {
   }, []);
 
   // History tracking
-  const { addHistoryEntry } = useLibraryDB();
   const lastRecordedTrackRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (currentTrack && currentTrack.id !== lastRecordedTrackRef.current) {
       lastRecordedTrackRef.current = currentTrack.id;
       addHistoryEntry(currentTrack.id).catch(() => {});
     }
-  }, [currentTrack]);
+  }, [currentTrack, addHistoryEntry]);
 
   // ─── Auto-Sync Engine ─────────────────────────────────────────────────
   const autoSync = useSettingsStore((s) => s.settings.autoSync);
-  const lastSyncTimestamp = useSettingsStore((s) => s.settings.lastSyncTimestamp);
 
-  const performPushSync = useCallback(async () => {
+  const performPushSync = useCallback(async (isUnload = false) => {
     try {
       const db = await initDB();
+      const [tracks, playlists, favorites, history, playSessions, searchHistory, settings] = await Promise.all([
+        db.getAll('tracks'),
+        db.getAll('playlists'),
+        db.getAll('favorites'),
+        db.getAll('history'),
+        db.getAll('playSessions'),
+        db.getAll('searchHistory'),
+        db.getAll('settings'),
+      ]);
       const exportData = {
-        tracks: await db.getAll('tracks'),
-        playlists: await db.getAll('playlists'),
-        favorites: await db.getAll('favorites'),
-        history: await db.getAll('history'),
-        playSessions: await db.getAll('playSessions'),
-        searchHistory: await db.getAll('searchHistory'),
-        settings: await db.getAll('settings'),
+        tracks,
+        playlists,
+        favorites,
+        history,
+        playSessions,
+        searchHistory,
+        settings,
         settingsStore: useSettingsStore.getState().settings,
-        version: '2.0.0',
+        version: import.meta.env.VITE_APP_VERSION || '3.0.0',
         exportedAt: Date.now(),
       };
+      if (isUnload) {
+        const payload = JSON.stringify(exportData);
+        if (payload.length <= 60 * 1024 && typeof fetch !== 'undefined') {
+          fetch(`${api.baseUrl}/api/sync/push`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true,
+          }).catch(() => {});
+        }
+        return;
+      }
       const pushResult = await api.pushSync(exportData);
       useSettingsStore.getState().updateSetting('lastSyncTimestamp', pushResult.syncedAt);
       console.log('[AutoSync] Background push completed at:', new Date(pushResult.syncedAt).toLocaleTimeString());
@@ -370,54 +431,56 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!autoSync) return;
 
+    let cancelled = false;
+
     const runStartupSync = async () => {
       try {
         const status = await api.getSyncStatus();
+        if (cancelled) return;
         if (status.exists && status.syncedAt) {
-          const localLastSync = lastSyncTimestamp || 0;
+          const localLastSync = useSettingsStore.getState().settings.lastSyncTimestamp || 0;
           
           if (status.syncedAt > localLastSync) {
             const data = await api.pullSync();
+            if (cancelled) return;
             if (data && typeof data === 'object') {
               const db = await initDB();
               const stores = ['tracks', 'playlists', 'favorites', 'history', 'playSessions', 'searchHistory', 'settings'] as const;
               
-              const txClear = db.transaction(stores, 'readwrite');
-              for (const store of stores) {
-                await txClear.objectStore(store).clear();
+              // Single atomic readwrite transaction: if any put fails, clear is rolled back
+              const tx = db.transaction(stores, 'readwrite');
+              for (const storeName of stores) {
+                await tx.objectStore(storeName).clear();
               }
-              await txClear.done;
-
-              const txRestore = db.transaction(stores, 'readwrite');
               if (Array.isArray(data.tracks)) {
-                const store = txRestore.objectStore('tracks');
+                const store = tx.objectStore('tracks');
                 for (const track of data.tracks) await store.put(track);
               }
               if (Array.isArray(data.playlists)) {
-                const store = txRestore.objectStore('playlists');
+                const store = tx.objectStore('playlists');
                 for (const playlist of data.playlists) await store.put(playlist);
               }
               if (Array.isArray(data.favorites)) {
-                const store = txRestore.objectStore('favorites');
+                const store = tx.objectStore('favorites');
                 for (const trackId of data.favorites) await store.put(trackId);
               }
               if (Array.isArray(data.history)) {
-                const store = txRestore.objectStore('history');
+                const store = tx.objectStore('history');
                 for (const item of data.history) await store.put(item);
               }
               if (Array.isArray(data.playSessions)) {
-                const store = txRestore.objectStore('playSessions');
+                const store = tx.objectStore('playSessions');
                 for (const session of data.playSessions) await store.put(session);
               }
               if (Array.isArray(data.searchHistory)) {
-                const store = txRestore.objectStore('searchHistory');
+                const store = tx.objectStore('searchHistory');
                 for (const query of data.searchHistory) await store.put(query);
               }
               if (Array.isArray(data.settings)) {
-                const store = txRestore.objectStore('settings');
+                const store = tx.objectStore('settings');
                 for (const set of data.settings) await store.put(set);
               }
-              await txRestore.done;
+              await tx.done;
 
               if (data.settingsStore) {
                 const store = useSettingsStore.getState();
@@ -429,8 +492,9 @@ export const App: React.FC = () => {
               }
 
               useSettingsStore.getState().updateSetting('lastSyncTimestamp', status.syncedAt);
+              usePlayerStore.getState().loadFavorites().catch(console.error);
+              setRefreshTrigger((prev) => prev + 1);
               console.log('[AutoSync] Pulled library updates from server on startup');
-              window.location.reload();
             }
           } else if (localLastSync > status.syncedAt) {
             await performPushSync();
@@ -449,16 +513,17 @@ export const App: React.FC = () => {
       performPushSync();
     }, 3 * 60 * 1000);
 
-    const handleBeforeUnload = () => {
-      performPushSync();
+    const handlePageHide = () => {
+      performPushSync(true);
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
+      cancelled = true;
       clearInterval(intervalId);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [autoSync, lastSyncTimestamp, performPushSync]);
+  }, [autoSync, performPushSync]);
 
   const triggerRefresh = useCallback(() => {
     setRefreshTrigger((prev) => prev + 1);
@@ -590,24 +655,18 @@ export const App: React.FC = () => {
 
         {/* Central Dashboard Panel */}
         <main className="flex-1 flex flex-col overflow-hidden bg-bg-primary relative">
-          {/* Dynamic Living Aura Lighting Engine */}
+          {/* Dynamic Living Aura Lighting Engine (lightweight radial gradients, no giant CSS blurs) */}
           <div className="absolute inset-0 pointer-events-none overflow-hidden z-0 select-none">
             <div
-              className="absolute -top-[25%] -left-[15%] w-[65vw] h-[65vw] rounded-full blur-[140px] opacity-25 mix-blend-screen transition-all duration-1000 ease-out animate-pulse"
+              className="absolute -top-[20%] -left-[15%] w-[60vw] h-[60vw] rounded-full opacity-45"
               style={{
-                background: 'radial-gradient(circle, var(--ambient-primary, rgba(250,45,85,0.30)) 0%, transparent 70%)',
+                background: 'radial-gradient(circle, var(--ambient-primary, rgba(250,45,85,0.16)) 0%, transparent 65%)',
               }}
             />
             <div
-              className="absolute top-[25%] -right-[20%] w-[60vw] h-[60vw] rounded-full blur-[150px] opacity-20 mix-blend-screen transition-all duration-1000 ease-out"
+              className="absolute top-[25%] -right-[20%] w-[55vw] h-[55vw] rounded-full opacity-35"
               style={{
-                background: 'radial-gradient(circle, var(--ambient-secondary, rgba(139,92,246,0.25)) 0%, transparent 70%)',
-              }}
-            />
-            <div
-              className="absolute -bottom-[25%] left-[20%] w-[60vw] h-[60vw] rounded-full blur-[160px] opacity-15 mix-blend-screen transition-all duration-1000 ease-out"
-              style={{
-                background: 'radial-gradient(circle, var(--primary, rgba(245,158,11,0.20)) 0%, transparent 70%)',
+                background: 'radial-gradient(circle, var(--ambient-secondary, rgba(139,92,246,0.14)) 0%, transparent 65%)',
               }}
             />
           </div>
@@ -618,6 +677,7 @@ export const App: React.FC = () => {
             onUploadClick={() => setShowUpload(true)}
             onMenuClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
             onOpenSpotifyImport={() => setShowSpotifyImport(true)}
+            onOpenCommandPalette={() => setShowCommandPalette(true)}
           />
 
           <div className="flex-1 overflow-y-auto overscroll-x-none overscroll-y-contain px-4 sm:px-6 lg:px-8 py-6 pb-44 sm:pb-32 relative z-10">
@@ -753,7 +813,11 @@ export const App: React.FC = () => {
           {showQueue && <QueuePanel onClose={() => setShowQueue(false)} triggerRefresh={triggerRefresh} />}
         </AnimatePresence>
         <AnimatePresence>
-          {showLyrics && <LyricsPanel onClose={() => setShowLyrics(false)} />}
+          {showLyrics && (
+            <Suspense fallback={null}>
+              <LyricsPanel onClose={() => setShowLyrics(false)} />
+            </Suspense>
+          )}
         </AnimatePresence>
       </div>
 
@@ -778,83 +842,83 @@ export const App: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* 3D Audio Visualizer */}
-      <Visualizer3D />
+      {/* Lazy-loaded Modals & Visualizer */}
+      <Suspense fallback={null}>
+        <Visualizer3D />
 
-      {/* Vibe Matrix Modal */}
-      <VibeMatrixModal
-        isOpen={showVibeMatrix}
-        onClose={() => setShowVibeMatrix(false)}
-      />
+        {showVibeMatrix && (
+          <VibeMatrixModal
+            isOpen={showVibeMatrix}
+            onClose={() => setShowVibeMatrix(false)}
+          />
+        )}
 
-      {/* Local Folder Scanner Modal */}
-      <LocalFolderScannerModal
-        isOpen={showFolderScanner}
-        onClose={() => setShowFolderScanner(false)}
-        onScanComplete={triggerRefresh}
-      />
+        {showFolderScanner && (
+          <LocalFolderScannerModal
+            isOpen={showFolderScanner}
+            onClose={() => setShowFolderScanner(false)}
+            onScanComplete={triggerRefresh}
+          />
+        )}
 
-      {/* Focus Mode & Pomodoro Modal */}
-      {showFocusMode && <FocusModeModal onClose={() => setShowFocusMode(false)} />}
+        {showFocusMode && <FocusModeModal onClose={() => setShowFocusMode(false)} />}
 
-      {/* Musical DNA Radar Modal */}
-      {showMusicalDna && <MusicalDnaModal onClose={() => setShowMusicalDna(false)} />}
+        {showMusicalDna && <MusicalDnaModal onClose={() => setShowMusicalDna(false)} />}
 
-      {/* Music Quiz Trivia Modal */}
-      {showMusicQuiz && <MusicQuizModal onClose={() => setShowMusicQuiz(false)} />}
+        {showMusicQuiz && <MusicQuizModal onClose={() => setShowMusicQuiz(false)} />}
 
-      {/* AI Metadata & Artwork Repair Modal */}
-      {showMetadataRepair && <MetadataRepairModal onClose={() => setShowMetadataRepair(false)} />}
+        {showMetadataRepair && <MetadataRepairModal onClose={() => setShowMetadataRepair(false)} />}
 
-      {/* Real-Time AI Stem Separator Modal */}
-      {showStemSeparator && <StemSeparatorModal onClose={() => setShowStemSeparator(false)} />}
+        {showStemSeparator && <StemSeparatorModal onClose={() => setShowStemSeparator(false)} />}
 
-      {/* AI Pitch Harmonizer & Auto-Tune Modal */}
-      {showPitchHarmonizer && <PitchHarmonizerModal onClose={() => setShowPitchHarmonizer(false)} />}
+        {showPitchHarmonizer && <PitchHarmonizerModal onClose={() => setShowPitchHarmonizer(false)} />}
 
-      {/* AI Smart Auto-Mastering Modal */}
-      {showAiMastering && <AiMasteringModal onClose={() => setShowAiMastering(false)} />}
+        {showAiMastering && <AiMasteringModal onClose={() => setShowAiMastering(false)} />}
 
-      {/* AI Cosine Similarity Song Radar Modal */}
-      {showAiSimilarity && <AiSimilarityModal onClose={() => setShowAiSimilarity(false)} />}
+        {showAiSimilarity && <AiSimilarityModal onClose={() => setShowAiSimilarity(false)} />}
 
-      {/* AI Song Suggestions Modal */}
-      {showAiSuggestions && <AiSongSuggestionsModal onClose={() => setShowAiSuggestions(false)} />}
+        {showAiSuggestions && <AiSongSuggestionsModal onClose={() => setShowAiSuggestions(false)} />}
 
-      {/* AI Playlist Studio Modal */}
-      {showAiPlaylistStudio && (
-        <AiPlaylistStudioModal
-          onClose={() => setShowAiPlaylistStudio(false)}
-          onPlaylistSaved={() => setRefreshTrigger((prev) => prev + 1)}
-          onOpenSimilarityGraph={() => setShowSimilarityGraph(true)}
-        />
-      )}
+        {showAiPlaylistStudio && (
+          <AiPlaylistStudioModal
+            onClose={() => setShowAiPlaylistStudio(false)}
+            onPlaylistSaved={() => setRefreshTrigger((prev) => prev + 1)}
+            onOpenSimilarityGraph={() => setShowSimilarityGraph(true)}
+          />
+        )}
 
-      {/* Multi-Node Similarity Graph Modal */}
-      {showSimilarityGraph && <SimilarityGraphModal onClose={() => setShowSimilarityGraph(false)} />}
+        {showSimilarityGraph && <SimilarityGraphModal onClose={() => setShowSimilarityGraph(false)} />}
 
-      {/* Raycast / Linear Command Palette Modal */}
-      {showCommandPalette && (
-        <CommandPaletteModal
-          onClose={() => setShowCommandPalette(false)}
-          onOpenStemSeparator={() => setShowStemSeparator(true)}
-          onOpenPitchHarmonizer={() => setShowPitchHarmonizer(true)}
-          onOpenAiMastering={() => setShowAiMastering(true)}
-          onOpenFocusMode={() => setShowFocusMode(true)}
-          onOpenMusicalDna={() => setShowMusicalDna(true)}
-          onOpenAiSuggestions={() => setShowAiSuggestions(true)}
-          onOpenAiPlaylistStudio={() => setShowAiPlaylistStudio(true)}
-          onOpenEqualizer={() => setShowEqualizer(true)}
-        />
-      )}
+        {showCommandPalette && (
+          <CommandPaletteModal
+            onClose={() => setShowCommandPalette(false)}
+            onOpenStemSeparator={() => setShowStemSeparator(true)}
+            onOpenPitchHarmonizer={() => setShowPitchHarmonizer(true)}
+            onOpenAiMastering={() => setShowAiMastering(true)}
+            onOpenFocusMode={() => setShowFocusMode(true)}
+            onOpenMusicalDna={() => setShowMusicalDna(true)}
+            onOpenAiSuggestions={() => setShowAiSuggestions(true)}
+            onOpenAiPlaylistStudio={() => setShowAiPlaylistStudio(true)}
+            onOpenEqualizer={() => setShowEqualizer(true)}
+            onOpenShortcuts={() => setShowShortcuts(true)}
+          />
+        )}
 
-      {/* Listen Together Synchronized Room Modal */}
-      {showListenTogether && (
-        <ListenTogetherModal
-          isOpen={showListenTogether}
-          onClose={() => setShowListenTogether(false)}
-        />
-      )}
+        {showListenTogether && (
+          <ListenTogetherModal
+            isOpen={showListenTogether}
+            onClose={() => setShowListenTogether(false)}
+          />
+        )}
+      </Suspense>
+
+      {/* Global Drag-and-Drop Upload & Playlist Import */}
+      <GlobalDropOverlay onImported={triggerRefresh} />
+
+      {/* Keyboard Shortcuts Guide */}
+      <AnimatePresence>
+        {showShortcuts && <KeyboardShortcutsModal onClose={() => setShowShortcuts(false)} />}
+      </AnimatePresence>
 
       {/* Toast Notifications */}
       <ToastContainer />

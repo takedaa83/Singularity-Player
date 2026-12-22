@@ -1,8 +1,10 @@
 import * as mm from 'music-metadata';
 import * as path from 'path';
-import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
 import * as crypto from 'crypto';
 import { getUploadsDir } from '../utils/paths';
+
+const MAX_COVER_ART_BYTES = 5 * 1024 * 1024; // 5 MB cap
 
 export interface ExtractedMetadata {
   title: string;
@@ -86,11 +88,13 @@ export class MetadataService {
   /**
    * Helper to write raw cover art buffer to uploads/covers folder with a hash name
    */
-  private static async saveCoverArt(buffer: Uint8Array, format: string): Promise<string | null> {
+  public static async saveCoverArt(buffer: Uint8Array, format: string): Promise<string | null> {
     try {
+      if (!buffer || buffer.byteLength === 0 || buffer.byteLength > MAX_COVER_ART_BYTES) {
+        return null;
+      }
       const hash = crypto.createHash('md5').update(buffer).digest('hex');
-      
-      // Determine file extension
+
       let ext = '.jpg';
       if (format.includes('png')) ext = '.png';
       else if (format.includes('gif')) ext = '.gif';
@@ -98,17 +102,15 @@ export class MetadataService {
 
       const fileName = `${hash}${ext}`;
       const outputDir = getUploadsDir('covers');
-      
-      if (!fs.existsSync(outputDir)) {
-        await fs.promises.mkdir(outputDir, { recursive: true });
-      }
+      await fsPromises.mkdir(outputDir, { recursive: true });
 
       const fullPath = path.join(outputDir, fileName);
-      if (!fs.existsSync(fullPath)) {
-        await fs.promises.writeFile(fullPath, buffer);
+      try {
+        await fsPromises.access(fullPath);
+      } catch {
+        await fsPromises.writeFile(fullPath, buffer);
       }
 
-      // The frontend will access this image via /api/covers/:filename
       return `/api/covers/${fileName}`;
     } catch (e) {
       console.error('Failed to save cover art:', e);

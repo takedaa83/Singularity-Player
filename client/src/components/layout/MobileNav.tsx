@@ -3,6 +3,14 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Home, Search, Library, Download, Settings } from 'lucide-react';
 
+const NAV_ITEMS = [
+  { label: 'Home', path: '/', icon: Home },
+  { label: 'Search', path: '/search', icon: Search },
+  { label: 'Library', path: '/library', icon: Library },
+  { label: 'Downloads', path: '/downloads', icon: Download },
+  { label: 'Settings', path: '/settings', icon: Settings },
+];
+
 export const MobileNav: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -10,13 +18,18 @@ export const MobileNav: React.FC = () => {
 
   useEffect(() => {
     const viewport = window.visualViewport;
+    let rafId: number | null = null;
     const updateKeyboardState = () => {
-      if (viewport) {
-        const keyboardHeight = window.innerHeight - viewport.height;
-        setIsKeyboardOpen(keyboardHeight > 150);
-      } else {
-        setIsKeyboardOpen(window.innerHeight < 500);
-      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (viewport) {
+          const keyboardHeight = window.innerHeight - viewport.height;
+          setIsKeyboardOpen(keyboardHeight > 150);
+        } else {
+          setIsKeyboardOpen(window.innerHeight < 500);
+        }
+      });
     };
 
     viewport?.addEventListener('resize', updateKeyboardState);
@@ -24,6 +37,7 @@ export const MobileNav: React.FC = () => {
     window.addEventListener('resize', updateKeyboardState);
 
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       viewport?.removeEventListener('resize', updateKeyboardState);
       viewport?.removeEventListener('scroll', updateKeyboardState);
       window.removeEventListener('resize', updateKeyboardState);
@@ -32,24 +46,16 @@ export const MobileNav: React.FC = () => {
 
   if (isKeyboardOpen) return null;
 
-  const navItems = [
-    { label: 'Home', path: '/', icon: Home },
-    { label: 'Search', path: '/search', icon: Search },
-    { label: 'Library', path: '/library', icon: Library },
-    { label: 'Downloads', path: '/downloads', icon: Download },
-    { label: 'Settings', path: '/settings', icon: Settings },
-  ];
-
   const triggerHaptic = () => {
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-      try { navigator.vibrate(8); } catch (_) {}
+      try { navigator.vibrate(8); } catch {}
     }
   };
 
   return (
     <nav className="block md:hidden fixed bottom-1.5 left-2.5 right-2.5 z-40 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
-      <div className="flex items-center justify-around h-16 px-1 rounded-2xl border border-white/12 shadow-[0_12px_40px_rgba(0,0,0,0.85)] backdrop-blur-2xl bg-neutral-950/90 gpu-accelerated">
-        {navItems.map((item) => {
+      <div className="flex items-center justify-around h-16 px-1 rounded-2xl border border-[var(--border-primary)] shadow-[0_12px_40px_rgba(0,0,0,0.4)] backdrop-blur-md bg-[var(--surface-glass-strong)]">
+        {NAV_ITEMS.map((item) => {
           const isActive = location.pathname === item.path;
           const Icon = item.icon;
           return (

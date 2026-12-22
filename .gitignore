@@ -10,8 +10,15 @@ client/dist
 dist-electron
 dist
 
-# Uploaded user data (audio files, cover art)
+# Uploaded user data & runtime JSON state
 server/uploads
+server/data/*.json
+
+# TypeScript build info, IDE & test artifacts
+*.tsbuildinfo
+.vscode/
+.idea/
+coverage/
 
 # Environment variables
 .env

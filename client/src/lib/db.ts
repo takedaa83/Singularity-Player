@@ -11,6 +11,9 @@ interface MusicDB extends DBSchema {
       source: string;
       genre: string;
       album: string;
+      playCount: number;
+      lastPlayedAt: number;
+      totalListenDuration: number;
     };
   };
   playlists: {
@@ -20,6 +23,9 @@ interface MusicDB extends DBSchema {
   favorites: {
     key: string;
     value: FavoriteEntry;
+    indexes: {
+      addedAt: number;
+    };
   };
   history: {
     key: number;
@@ -53,13 +59,15 @@ interface MusicDB extends DBSchema {
 }
 
 const DB_NAME = 'professional_music_downloader_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 // Singleton: reuse the same DB connection across all hook instances
 let dbPromise: Promise<IDBPDatabase<MusicDB>> | null = null;
+let persistRequested = false;
 
 export const initDB = (): Promise<IDBPDatabase<MusicDB>> => {
-  if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
+  if (!persistRequested && typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
+    persistRequested = true;
     navigator.storage.persist().then((persisted) => {
       if (persisted) {
         console.log('[Storage Engine] Browser granted persistent IndexedDB storage 🛡️');
@@ -71,16 +79,20 @@ export const initDB = (): Promise<IDBPDatabase<MusicDB>> => {
     dbPromise = openDB<MusicDB>(DB_NAME, DB_VERSION, {
       upgrade(db, oldVersion, _newVersion, transaction) {
         if (oldVersion === 0) {
-          // --- FRESH INSTALL: Create all version 3 stores and indexes directly ---
+          // --- FRESH INSTALL: Create all version 4 stores and indexes directly ---
           const trackStore = db.createObjectStore('tracks', { keyPath: 'id' });
           trackStore.createIndex('addedAt', 'addedAt');
           trackStore.createIndex('artist', 'artist');
           trackStore.createIndex('source', 'source');
           trackStore.createIndex('genre', 'genre');
           trackStore.createIndex('album', 'album');
-          
+          trackStore.createIndex('playCount', 'playCount');
+          trackStore.createIndex('lastPlayedAt', 'lastPlayedAt');
+          trackStore.createIndex('totalListenDuration', 'totalListenDuration');
+
           db.createObjectStore('playlists', { keyPath: 'id' });
-          db.createObjectStore('favorites', { keyPath: 'trackId' });
+          const favStore = db.createObjectStore('favorites', { keyPath: 'trackId' });
+          favStore.createIndex('addedAt', 'addedAt');
           
           const historyStore = db.createObjectStore('history', {
             keyPath: 'id',
@@ -168,8 +180,34 @@ export const initDB = (): Promise<IDBPDatabase<MusicDB>> => {
               }
             }
           }
+
+          // --- Version 3 -> Version 4 Upgrades ---
+          if (oldVersion < 4) {
+            if (transaction.objectStoreNames.contains('tracks')) {
+              const trStore = transaction.objectStore('tracks');
+              if (!trStore.indexNames.contains('playCount')) {
+                trStore.createIndex('playCount', 'playCount');
+              }
+              if (!trStore.indexNames.contains('lastPlayedAt')) {
+                trStore.createIndex('lastPlayedAt', 'lastPlayedAt');
+              }
+              if (!trStore.indexNames.contains('totalListenDuration')) {
+                trStore.createIndex('totalListenDuration', 'totalListenDuration');
+              }
+            }
+            if (transaction.objectStoreNames.contains('favorites')) {
+              const favStore = transaction.objectStore('favorites');
+              if (!favStore.indexNames.contains('addedAt')) {
+                favStore.createIndex('addedAt', 'addedAt');
+              }
+            }
+          }
         }
       },
+    }).catch((err) => {
+      // Allow subsequent calls to retry opening the DB after a transient failure
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;

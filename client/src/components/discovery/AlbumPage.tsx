@@ -1,13 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { Play, Heart, Download, Music, Disc, ArrowLeft, Shuffle } from 'lucide-react';
+import { Play, Download, Disc, ArrowLeft, Shuffle } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useDownloadStore } from '../../stores/downloadStore';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { useToast } from '../../hooks/useToast';
 import { Track } from '../../types';
 import { api } from '../../utils/api';
-import { tokens } from '../../theme/muiTheme';
 import TrackCard from '../search/TrackCard';
 import { LoadingSkeleton } from '../ui/LoadingSkeleton';
 
@@ -19,7 +18,6 @@ export const AlbumPage: React.FC = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
 
-  const playTrack = usePlayerStore(state => state.playTrack);
   const setQueue = usePlayerStore(state => state.setQueue);
   const { getAllTracks } = useLibraryDB();
 
@@ -29,36 +27,44 @@ export const AlbumPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'library' | 'discover'>('library');
 
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
     const fetchData = async () => {
       setLoading(true);
       try {
         const allTracks = await getAllTracks();
+        if (cancelled) return;
         const localMatching = allTracks.filter(
           t => t.album && t.album.toLowerCase() === albumName.toLowerCase()
         );
         setLibraryTracks(localMatching);
-
-        if (localMatching.length > 0) {
-          setActiveTab('library');
-        } else {
-          setActiveTab('discover');
-        }
+        setActiveTab(localMatching.length > 0 ? 'library' : 'discover');
 
         const query = artistName ? `${albumName} ${artistName}` : albumName;
-        const res = await fetch(`${api.baseUrl}/api/yt/search?q=${encodeURIComponent(query + ' full album tracks')}`);
-        if (res.ok) {
+        const res = await fetch(
+          `${api.baseUrl}/api/yt/search?q=${encodeURIComponent(query + ' full album tracks')}`,
+          { signal: controller.signal }
+        );
+        if (res.ok && !cancelled) {
           const data = await res.json();
-          setDiscoveredTracks(data.tracks || []);
+          if (!cancelled) setDiscoveredTracks(data.tracks || []);
         }
-      } catch (err) {
-        console.error('Failed to fetch album tracks:', err);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error('Failed to fetch album tracks:', err);
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchData();
-  }, [albumName, artistName]);
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [albumName, artistName, getAllTracks]);
 
   const handlePlayAll = () => {
     const activeTracks = activeTab === 'library' ? libraryTracks : discoveredTracks;
@@ -102,6 +108,11 @@ export const AlbumPage: React.FC = () => {
 
   // Get cover art from the first available track
   const coverArtUrl = libraryTracks[0]?.coverArtUrl || discoveredTracks[0]?.coverArtUrl || null;
+  const coverVideoId = libraryTracks[0]?.videoId || discoveredTracks[0]?.videoId;
+  const resolvedCoverUrl = useMemo(
+    () => api.coverUrl(coverArtUrl, coverVideoId),
+    [coverArtUrl, coverVideoId]
+  );
   const albumArtist = libraryTracks[0]?.artist || discoveredTracks[0]?.artist || artistName || 'Unknown Artist';
 
   return (
@@ -120,11 +131,11 @@ export const AlbumPage: React.FC = () => {
       {/* Album Header Block */}
       <div className="flex flex-col md:flex-row items-center md:items-end gap-8 p-6 rounded-2xl bg-neutral-900/40 border border-neutral-800/80 relative overflow-hidden">
         {/* Blurred backdrop art glow */}
-        {coverArtUrl && (
+        {resolvedCoverUrl && (
           <div
             className="absolute inset-0 -z-10 opacity-15 blur-[60px] scale-125"
             style={{
-              backgroundImage: `url(${api.coverUrl(coverArtUrl, libraryTracks[0]?.videoId || discoveredTracks[0]?.videoId) || ''})`,
+              backgroundImage: `url(${resolvedCoverUrl})`,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
             }}
@@ -133,16 +144,17 @@ export const AlbumPage: React.FC = () => {
 
         {/* Artwork cover container */}
         <div className="w-48 h-48 rounded-xl overflow-hidden bg-neutral-900 border border-neutral-800 shadow-2xl shrink-0 flex items-center justify-center relative group">
-          {api.coverUrl(coverArtUrl, libraryTracks[0]?.videoId || discoveredTracks[0]?.videoId) ? (
+          {resolvedCoverUrl ? (
             <img 
-              src={api.coverUrl(coverArtUrl, libraryTracks[0]?.videoId || discoveredTracks[0]?.videoId)!} 
-              alt={albumName} 
+              src={resolvedCoverUrl}
+              alt={albumName}
+              loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover"
               onError={(e) => {
                 const target = e.currentTarget;
-                const vId = libraryTracks[0]?.videoId || discoveredTracks[0]?.videoId;
-                if (vId && target.src !== `https://i.ytimg.com/vi/${vId}/hqdefault.jpg`) {
-                  target.src = `https://i.ytimg.com/vi/${vId}/hqdefault.jpg`;
+                if (coverVideoId && target.src !== `https://i.ytimg.com/vi/${coverVideoId}/hqdefault.jpg`) {
+                  target.src = `https://i.ytimg.com/vi/${coverVideoId}/hqdefault.jpg`;
                 }
               }}
             />

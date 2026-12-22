@@ -1,17 +1,17 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import { Track, SpatialAudioConfig, DEFAULT_USER_SETTINGS } from '../types';
 import { initDB } from '../lib/db';
 import { api } from '../utils/api';
 import { isDuplicateTrack } from '../utils/trackUtils';
+import { createDebouncedStorage } from '../utils/debouncedStorage';
+
+const debouncedPlayerStorage = createJSONStorage(() => createDebouncedStorage(250));
+let smartShuffleRequestSeq = 0;
 
 const triggerPrefetch = (track: Track | null) => {
-  if (!track || track.source !== 'youtube') return;
-  fetch(`${api.baseUrl}/api/yt/prefetch`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ videoIds: [track.videoId] })
-  }).catch(() => {});
+  if (!track || track.source !== 'youtube' || !track.videoId) return;
+  api.ytPrefetch([track.videoId]).catch(() => {});
 };
 
 const prefetchNextQueuedTrack = (queue: Track[], activeQueueIndex: number, shuffle: boolean, repeat: 'off' | 'one' | 'all') => {
@@ -54,8 +54,13 @@ interface PlayerState {
   karaokeMode: 'off' | 'vocal_cut' | 'vocal_boost';
   vibeMatrixCoords: { x: number; y: number } | null;
   activeVisualizer: 'off' | 'bars' | 'wave' | 'circular' | '3d_tunnel' | '3d_blob' | '3d_spectrum';
+  abLoopStart: number | null;
+  abLoopEnd: number | null;
   
   // Actions
+  setAbLoopStart: (t: number | null) => void;
+  setAbLoopEnd: (t: number | null) => void;
+  clearAbLoop: () => void;
   setReverbPreset: (preset: 'off' | 'cathedral' | 'arena' | 'studio' | 'lofi') => void;
   setKaraokeMode: (mode: 'off' | 'vocal_cut' | 'vocal_boost') => void;
   setVibeMatrixCoords: (coords: { x: number; y: number } | null) => void;
@@ -150,16 +155,16 @@ export const usePlayerStore = create<PlayerState>()(
       activeQueueIndex: -1,
       spatialAudioEnabled: false,
       spatialAudioConfig: DEFAULT_USER_SETTINGS.spatialAudioConfig,
-      volume: 0.8,
-      shuffle: false,
+      volume: DEFAULT_USER_SETTINGS.volume,
+      shuffle: DEFAULT_USER_SETTINGS.shuffle,
       smartShuffle: false,
-      repeat: 'off',
-      playbackSpeed: 1.0,
-      crossfadeDuration: 3, // 3 seconds default
-      equalizerBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // flat 0dB default
+      repeat: DEFAULT_USER_SETTINGS.repeat,
+      playbackSpeed: DEFAULT_USER_SETTINGS.playbackSpeed,
+      crossfadeDuration: DEFAULT_USER_SETTINGS.crossfadeDuration,
+      equalizerBands: [...DEFAULT_USER_SETTINGS.eqBands],
       visualizerStyle: 'bars',
       isMuted: false,
-      prevVolume: 0.8,
+      prevVolume: DEFAULT_USER_SETTINGS.volume,
       favorites: [],
       isBuffering: false,
       streamingQuality: 'high',
@@ -171,6 +176,12 @@ export const usePlayerStore = create<PlayerState>()(
       karaokeMode: 'off',
       vibeMatrixCoords: null,
       activeVisualizer: 'off',
+      abLoopStart: null,
+      abLoopEnd: null,
+
+      setAbLoopStart: (t) => set({ abLoopStart: t }),
+      setAbLoopEnd: (t) => set({ abLoopEnd: t }),
+      clearAbLoop: () => set({ abLoopStart: null, abLoopEnd: null }),
 
       setReverbPreset: (preset) => set({ reverbPreset: preset }),
       setKaraokeMode: (mode) => set({ karaokeMode: mode }),
@@ -208,16 +219,18 @@ export const usePlayerStore = create<PlayerState>()(
           currentTrack: track,
           queue: updatedQueue,
           activeQueueIndex: index,
-          isPlaying: true
+          isPlaying: true,
+          abLoopStart: null,
+          abLoopEnd: null,
         });
         prefetchNextQueuedTrack(updatedQueue, index, get().shuffle, get().repeat);
 
         // Auto-queue similar recommendations if ending
         const remaining = updatedQueue.length - 1 - index;
         if (remaining <= 2 && get().autoplay) {
-          import('../services/smartQueueService').then(({ SmartQueueService }) => {
-            SmartQueueService.triggerAutoQueue(track);
-          });
+          import('../services/smartQueueService')
+            .then(({ SmartQueueService }) => SmartQueueService.triggerAutoQueue(track))
+            .catch(() => {});
         }
       },
 
@@ -253,9 +266,9 @@ export const usePlayerStore = create<PlayerState>()(
 
         // Regenerate fresh recommendations based on the new user track
         if (autoplay) {
-          import('../services/smartQueueService').then(({ SmartQueueService }) => {
-            SmartQueueService.triggerAutoQueue(userTrack, { forceReanchor: true });
-          });
+          import('../services/smartQueueService')
+            .then(({ SmartQueueService }) => SmartQueueService.triggerAutoQueue(userTrack, { forceReanchor: true }))
+            .catch(() => {});
         }
       },
 
@@ -288,9 +301,9 @@ export const usePlayerStore = create<PlayerState>()(
 
         // Regenerate fresh recommendations based on the new user track
         if (autoplay) {
-          import('../services/smartQueueService').then(({ SmartQueueService }) => {
-            SmartQueueService.triggerAutoQueue(userTrack, { forceReanchor: true });
-          });
+          import('../services/smartQueueService')
+            .then(({ SmartQueueService }) => SmartQueueService.triggerAutoQueue(userTrack, { forceReanchor: true }))
+            .catch(() => {});
         }
       },
 
@@ -298,6 +311,7 @@ export const usePlayerStore = create<PlayerState>()(
         if (newQueue.length === 0) {
           set({
             queue: [],
+            originalQueue: [],
             currentTrack: null,
             activeQueueIndex: -1,
             isPlaying: false
@@ -309,6 +323,7 @@ export const usePlayerStore = create<PlayerState>()(
         const track = newQueue[index];
         set({
           queue: newQueue,
+          originalQueue: [],
           activeQueueIndex: index,
           currentTrack: track,
           isPlaying: true
@@ -318,9 +333,9 @@ export const usePlayerStore = create<PlayerState>()(
         // Auto-queue similar recommendations if ending
         const remaining = newQueue.length - 1 - index;
         if (remaining <= 2 && get().autoplay) {
-          import('../services/smartQueueService').then(({ SmartQueueService }) => {
-            SmartQueueService.triggerAutoQueue(track);
-          });
+          import('../services/smartQueueService')
+            .then(({ SmartQueueService }) => SmartQueueService.triggerAutoQueue(track))
+            .catch(() => {});
         }
       },
 
@@ -338,8 +353,14 @@ export const usePlayerStore = create<PlayerState>()(
         let nextIndex: number;
 
         if (shuffle && !smartShuffle) {
-          // Pick a random track index that is different if possible
-          nextIndex = Math.floor(Math.random() * queue.length);
+          if (queue.length === 1) {
+            nextIndex = 0;
+          } else {
+            // Avoid immediately repeating the current track when alternatives exist
+            let candidate = Math.floor(Math.random() * (queue.length - 1));
+            if (candidate >= activeQueueIndex) candidate++;
+            nextIndex = candidate;
+          }
         } else {
           nextIndex = activeQueueIndex + 1;
           if (nextIndex >= queue.length) {
@@ -364,9 +385,9 @@ export const usePlayerStore = create<PlayerState>()(
         // Auto-queue similar recommendations if ending
         const remaining = queue.length - 1 - nextIndex;
         if (remaining <= 2 && get().autoplay) {
-          import('../services/smartQueueService').then(({ SmartQueueService }) => {
-            SmartQueueService.triggerAutoQueue(nextTrack);
-          });
+          import('../services/smartQueueService')
+            .then(({ SmartQueueService }) => SmartQueueService.triggerAutoQueue(nextTrack))
+            .catch(() => {});
         }
       },
 
@@ -447,20 +468,22 @@ export const usePlayerStore = create<PlayerState>()(
       },
 
       toggleSmartShuffle: async () => {
+        const reqSeq = ++smartShuffleRequestSeq;
         const { shuffle, smartShuffle, queue, originalQueue, currentTrack } = get();
         const nextSmartShuffle = !smartShuffle;
         
         if (nextSmartShuffle && queue.length > 0 && currentTrack) {
           const remaining = queue.filter(t => t.id !== currentTrack.id);
+          const queueIdSet = new Set(queue.map(q => q.id));
           
-          // Fetch 2-3 recommended library tracks to inject
           let smartRecommendations: Track[] = [];
           try {
             const db = await initDB();
             const localTracks = await db.getAll('tracks');
-            const filteredLocal = localTracks.filter(t => 
-              t.id !== currentTrack.id && 
-              !queue.some(q => q.id === t.id)
+            if (reqSeq !== smartShuffleRequestSeq) return;
+
+            const filteredLocal = localTracks.filter(t =>
+              t.id !== currentTrack.id && !queueIdSet.has(t.id)
             );
             
             const currArtist = (currentTrack.artist || '').toLowerCase().trim();
@@ -469,16 +492,16 @@ export const usePlayerStore = create<PlayerState>()(
             const related = filteredLocal.filter(t => {
               const art = (t.artist || '').toLowerCase().trim();
               const gen = (t.genre || '').toLowerCase().trim();
-              return art === currArtist || gen === currGenre;
+              return (currArtist && art === currArtist) || (currGenre && gen === currGenre);
             });
             
             const pool = related.length > 0 ? related : filteredLocal;
-            const shuffledPool = shuffleArray(pool);
-            smartRecommendations = shuffledPool.slice(0, 3);
+            smartRecommendations = shuffleArray(pool).slice(0, 3);
           } catch (e) {
             console.error('[PlayerStore] Smart Shuffle recommendation fetch failed:', e);
           }
 
+          if (reqSeq !== smartShuffleRequestSeq) return;
           const combinedRemaining = [...remaining, ...smartRecommendations];
           const shuffled = smartShuffleArray(combinedRemaining, currentTrack);
           
@@ -593,6 +616,7 @@ export const usePlayerStore = create<PlayerState>()(
     }),
     {
       name: 'singularity-player-settings',
+      storage: debouncedPlayerStorage,
       partialize: (state) => ({
         volume: state.volume,
         isMuted: state.isMuted,
@@ -607,6 +631,7 @@ export const usePlayerStore = create<PlayerState>()(
         autoplay: state.autoplay,
         shuffle: state.shuffle,
         smartShuffle: state.smartShuffle,
+        repeat: state.repeat,
       }),
     }
   )

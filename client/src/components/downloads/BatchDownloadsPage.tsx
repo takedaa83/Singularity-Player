@@ -10,7 +10,9 @@ import { EmptyState } from '../ui/EmptyState';
 import { ViewHeader } from '../ui/ViewHeader';
 
 export const BatchDownloadsPage: React.FC = () => {
-  const { tracks, removeTrack, clearBatch } = useBatchStore();
+  const tracks = useBatchStore((s) => s.tracks);
+  const removeTrack = useBatchStore((s) => s.removeTrack);
+  const clearBatch = useBatchStore((s) => s.clearBatch);
   const enqueueBatch = useDownloadStore((s) => s.enqueueBatch);
   const { toast } = useToast();
 
@@ -139,7 +141,7 @@ export const BatchDownloadsPage: React.FC = () => {
           description="Right-click on any track and select 'Add to Batch Packager', or use Multi-Select inside your Library to accumulate songs for batch downloading."
         />
       ) : (
-        <Box sx={{ display: 'flex', flexDirection: 'col', gap: 3 }}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           {hasYoutube && (
             <Alert
               severity="warning"

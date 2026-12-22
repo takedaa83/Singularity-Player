@@ -12,6 +12,18 @@ export const StemSeparatorModal: React.FC<StemSeparatorModalProps> = ({ onClose 
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const [gains, setGains] = useState<StemGains>(stemSeparatorService.getStemGains());
 
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const coverSrc = currentTrack
+    ? api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId)
+    : null;
+
   const handleGainChange = (stem: keyof StemGains, val: number) => {
     const updated = { ...gains, [stem]: val };
     setGains(updated);
@@ -31,8 +43,17 @@ export const StemSeparatorModal: React.FC<StemSeparatorModalProps> = ({ onClose 
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
-      <div className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="AI Real-Time Stem Separator"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6"
+      >
         <button
           onClick={onClose}
           className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-white rounded-full hover:bg-neutral-800 transition-colors"
@@ -50,11 +71,17 @@ export const StemSeparatorModal: React.FC<StemSeparatorModalProps> = ({ onClose 
 
         {currentTrack && (
           <div className="flex items-center gap-3 p-3 rounded-xl bg-black/40 border border-neutral-800">
-            <img
-              src={api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId) || '/icons.svg'}
-              alt={currentTrack.title}
-              className="w-12 h-12 rounded-lg object-cover border border-neutral-800"
-            />
+            {coverSrc ? (
+              <img
+                src={coverSrc}
+                alt={currentTrack.title}
+                className="w-12 h-12 rounded-lg object-cover border border-neutral-800"
+              />
+            ) : (
+              <div className="w-12 h-12 rounded-lg bg-neutral-800 border border-neutral-800 flex items-center justify-center text-neutral-500">
+                <Disc className="w-5 h-5" />
+              </div>
+            )}
             <div className="flex flex-col min-w-0">
               <span className="text-sm font-semibold truncate">{currentTrack.title}</span>
               <span className="text-xs text-neutral-400 truncate">{currentTrack.artist}</span>

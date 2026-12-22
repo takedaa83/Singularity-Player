@@ -1,11 +1,30 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { IconButton, Tooltip, Badge, Box } from '@mui/material';
-import { Sun, Moon, UploadCloud, Menu, Download, Sparkles, Minus, Square, Copy, X, PictureInPicture2, ArrowUpCircle } from 'lucide-react';
+import { Sun, Moon, Menu, Download, Sparkles, Minus, Square, Copy, X, PictureInPicture2, ArrowUpCircle } from 'lucide-react';
 import { SearchInput } from '../search/SearchInput';
 import { useDownloadStore } from '../../stores/downloadStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { updaterService, UpdateStatus } from '../../services/updaterService';
-import { tokens } from '../../theme/muiTheme';
+
+function isSemverGreater(remote?: string, current?: string): boolean {
+  if (!remote || !current) return false;
+  try {
+    const cleanRemote = remote.replace(/^v/, '').trim();
+    const cleanCurrent = current.replace(/^v/, '').trim();
+    const rParts = cleanRemote.split('.').map((n) => parseInt(n, 10) || 0);
+    const cParts = cleanCurrent.split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(rParts.length, cParts.length); i++) {
+      const r = rParts[i] ?? 0;
+      const c = cParts[i] ?? 0;
+      if (r > c) return true;
+      if (r < c) return false;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 interface TopBarProps {
   onSearch: (query: string) => void;
@@ -13,41 +32,33 @@ interface TopBarProps {
   onUploadClick: () => void;
   onMenuClick?: () => void;
   onOpenSpotifyImport?: () => void;
+  onOpenCommandPalette?: () => void;
 }
+
+const isMacOS = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
 
 export const TopBar: React.FC<TopBarProps> = ({
   onSearch,
   searchQuery,
   onUploadClick,
   onMenuClick,
-  onOpenSpotifyImport
+  onOpenSpotifyImport,
+  onOpenCommandPalette,
 }) => {
+  const navigate = useNavigate();
   const theme = useSettingsStore((s) => s.settings.theme);
   const updateSetting = useSettingsStore((s) => s.updateSetting);
-  const activeDownloadCount = useDownloadStore((s) => s.queue.filter(d => d.status === 'active').length);
+  const activeDownloadCount = useDownloadStore((s) => {
+    let count = 0;
+    for (let i = 0; i < s.queue.length; i++) {
+      if (s.queue[i].status === 'active') count++;
+    }
+    return count;
+  });
 
   const isElectron = typeof window !== 'undefined' && !!window.electronAPI?.isElectron;
   const [isMaximized, setIsMaximized] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
-
-  const isSemverGreater = (remote?: string, current?: string): boolean => {
-    if (!remote || !current) return false;
-    try {
-      const cleanRemote = remote.replace(/^v/, '').trim();
-      const cleanCurrent = current.replace(/^v/, '').trim();
-      const rParts = cleanRemote.split('.').map((n) => parseInt(n, 10) || 0);
-      const cParts = cleanCurrent.split('.').map((n) => parseInt(n, 10) || 0);
-      for (let i = 0; i < Math.max(rParts.length, cParts.length); i++) {
-        const r = rParts[i] ?? 0;
-        const c = cParts[i] ?? 0;
-        if (r > c) return true;
-        if (r < c) return false;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  };
 
   const isUpdateAvailable = !!(
     updateStatus?.updateAvailable &&
@@ -63,11 +74,17 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   useEffect(() => {
     if (isElectron && window.electronAPI) {
-      window.electronAPI.isMaximized().then(setIsMaximized);
+      let cancelled = false;
+      window.electronAPI.isMaximized().then((max) => {
+        if (!cancelled) setIsMaximized(max);
+      }).catch(() => {});
       const unsubscribe = window.electronAPI.onMaximizeChange((max) => {
-        setIsMaximized(max);
+        if (!cancelled) setIsMaximized(max);
       });
-      return unsubscribe;
+      return () => {
+        cancelled = true;
+        unsubscribe();
+      };
     }
   }, [isElectron]);
 
@@ -79,7 +96,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <header
       style={isElectron ? ({ WebkitAppRegion: 'drag' } as any) : undefined}
-      className="h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-6 shrink-0 z-20 backdrop-blur-2xl bg-black/40 border-b border-white/[0.08] shadow-[0_4px_24px_rgba(0,0,0,0.25)] select-none"
+      className="h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-6 shrink-0 z-20 backdrop-blur-2xl bg-[var(--surface-glass)] border-b border-[var(--border-primary)] shadow-[0_4px_24px_rgba(0,0,0,0.16)] select-none"
     >
       {/* Left balancing box (Menu button on mobile, Brand on desktop) */}
       <Box sx={{ flex: 1, display: 'flex', justifyContent: 'flex-start', alignItems: 'center', gap: 1.5 }} style={{ WebkitAppRegion: 'no-drag' } as any}>
@@ -101,7 +118,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <circle cx="18" cy="16" r="3"></circle>
               </svg>
             </div>
-            <span className="text-[11.5px] font-extrabold tracking-tight text-white/90">SINGULARITY</span>
+            <span className="text-[11.5px] font-extrabold tracking-tight text-[var(--text-primary)]/90">SINGULARITY</span>
           </div>
         )}
       </Box>
@@ -112,9 +129,15 @@ export const TopBar: React.FC<TopBarProps> = ({
         style={{ WebkitAppRegion: 'no-drag' } as any}
       >
         <SearchInput onSearch={onSearch} initialValue={searchQuery} />
-        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md border border-white/10 bg-white/5 text-[10px] font-mono text-slate-400 shrink-0">
-          ⌘K
-        </span>
+        <button
+          type="button"
+          onClick={() => onOpenCommandPalette?.()}
+          aria-label="Open Command Palette"
+          title={`Open Command Palette (${isMacOS ? '⌘K' : 'Ctrl+K'})`}
+          className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md border border-[var(--border-primary)] bg-[var(--surface-hover)] hover:bg-[var(--bg-surface)] text-[10px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0 transition-colors cursor-pointer"
+        >
+          {isMacOS ? '⌘K' : 'Ctrl K'}
+        </button>
       </Box>
 
       {/* Right Action Buttons */}
@@ -149,17 +172,12 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Download indicator */}
         {activeDownloadCount > 0 && (
-          <Tooltip title={`${activeDownloadCount} download${activeDownloadCount > 1 ? 's' : ''} active`}>
+          <Tooltip title={`${activeDownloadCount} download${activeDownloadCount > 1 ? 's' : ''} active — Open Downloads`}>
             <IconButton
-              aria-label="Active downloads"
-              sx={{
-                color: 'var(--primary)',
-                animation: 'pulse 2s infinite',
-                '@keyframes pulse': {
-                  '0%, 100%': { opacity: 1 },
-                  '50%': { opacity: 0.5 },
-                },
-              }}
+              onClick={() => navigate('/downloads')}
+              aria-label="View active downloads"
+              className="animate-pulse"
+              sx={{ color: 'var(--primary)' }}
             >
               <Badge badgeContent={activeDownloadCount} color="primary" max={9}>
                 <Download className="w-4 h-4" />
@@ -172,10 +190,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         {isUpdateAvailable && (
           <Tooltip title={`Update Available (${updateStatus?.latestVersion}) - Click to view in Settings`}>
             <button
-              onClick={() => {
-                window.location.hash = '#settings';
-              }}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-[#fa2d55]/20 to-[#8b5cf6]/20 text-[#ff8099] hover:text-white border border-[#fa2d55]/40 transition-all active:scale-95 shadow-[0_0_12px_rgba(250,45,85,0.25)] animate-pulse"
+              onClick={() => navigate('/settings')}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-[#fa2d55]/20 to-[#8b5cf6]/20 text-[#ff8099] hover:text-white border border-[#fa2d55]/40 transition-colors active:scale-95 shadow-[0_0_12px_rgba(250,45,85,0.25)] animate-pulse"
             >
               <ArrowUpCircle className="w-3.5 h-3.5 text-[#fa2d55]" />
               <span className="hidden sm:inline">Update</span>

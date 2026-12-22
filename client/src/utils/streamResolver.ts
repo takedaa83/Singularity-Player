@@ -1,82 +1,75 @@
 import { api } from './api';
 
-/**
- * Fast client-side validation of a stream or tunnel URL using a 2-byte ranged fetch.
- * Returns true if the URL is reachable and streams media; false if blocked or returning text errors.
- */
-async function validateClientMediaUrl(url: string, timeoutMs: number = 3000): Promise<boolean> {
-  let res: Response | null = null;
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(`validation timeout after ${timeoutMs}ms`), timeoutMs);
-    // Simple HEAD request without custom headers (like Range) so browser does not trigger an OPTIONS CORS preflight check
-    res = await fetch(url, {
-      method: 'HEAD',
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
-    if (res.ok || res.status === 206 || res.status === 302 || res.status === 304) {
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('text/html') || contentType.includes('application/json')) {
-        console.warn(`[Client Stream Resolver] Validation failed (invalid content-type ${contentType}) for URL: ${url.substring(0, 80)}...`);
-        return false;
-      }
-      return true;
-    }
-  } catch {
-    // If HEAD is blocked by CDN CORS policy, try a simple GET without custom headers
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
-      res = await fetch(url, {
-        method: 'GET',
-        signal: controller.signal
-      });
-      clearTimeout(timeout);
-      if (res.ok || res.status === 206) {
-        const contentType = res.headers.get('content-type') || '';
-        if (contentType.includes('text/html') || contentType.includes('application/json')) return false;
-        return true;
-      }
-    } catch (err: any) {
-      console.warn(`[Client Stream Resolver] Validation request failed for URL: ${url.substring(0, 80)}... Error:`, err?.message || err);
-      return false;
-    }
-  } finally {
-    if (res?.body && !res.bodyUsed) {
-      res.body.cancel().catch(() => {});
-    }
-  }
-  return false;
-}
+const INSTANCE_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedCobaltInstances: string[] | null = null;
+let cachedCobaltFetchedAt = 0;
 
 /**
- * Wires an externally-supplied "race" AbortSignal together with a per-request timeout, so a
- * candidate stops fetching either when it times out OR when a faster candidate already won.
+ * Wires an externally-supplied "race" AbortSignal together with a per-request timeout.
  */
-function withTimeoutAndRaceSignal(raceSignal: AbortSignal, timeoutMs: number, label: string) {
+function withTimeoutAndRaceSignal(raceSignal: AbortSignal | undefined, timeoutMs: number, label: string) {
   const controller = new AbortController();
-  const onRaceAbort = () => controller.abort(raceSignal.reason ?? `${label}: superseded`);
-  if (raceSignal.aborted) {
+  const onRaceAbort = () => controller.abort(raceSignal?.reason ?? `${label}: superseded`);
+  if (raceSignal?.aborted) {
     onRaceAbort();
-  } else {
+  } else if (raceSignal) {
     raceSignal.addEventListener('abort', onRaceAbort, { once: true });
   }
   const timeoutId = setTimeout(() => controller.abort(`${label} timed out after ${timeoutMs}ms`), timeoutMs);
 
   const cleanup = () => {
     clearTimeout(timeoutId);
-    raceSignal.removeEventListener('abort', onRaceAbort);
+    if (raceSignal) raceSignal.removeEventListener('abort', onRaceAbort);
   };
 
   return { signal: controller.signal, cleanup };
 }
 
 /**
- * Concurrency-capped parallel racing function. Runs up to `concurrencyLimit` tasks in parallel.
- * Resolves with the FIRST non-null result. Once a winner is found, every other in-flight
- * candidate's AbortSignal is aborted — losers stop immediately instead of running to
- * completion in the background (which used to waste bandwidth/battery on every load).
+ * Fast client-side validation of a stream or tunnel URL using HEAD (or ranged GET fallback).
+ * Always respects caller AbortSignal and cancels any response body.
+ */
+async function validateClientMediaUrl(
+  url: string,
+  timeoutMs: number = 3000,
+  raceSignal?: AbortSignal
+): Promise<boolean> {
+  const check = async (method: 'HEAD' | 'GET', headers?: Record<string, string>) => {
+    const { signal, cleanup } = withTimeoutAndRaceSignal(raceSignal, timeoutMs, `validate-${method}`);
+    let res: Response | null = null;
+    try {
+      res = await fetch(url, { method, headers, signal });
+      if (res.ok || res.status === 206 || res.status === 302 || res.status === 304) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('text/html') || contentType.includes('application/json')) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    } finally {
+      cleanup();
+      if (res?.body && !res.bodyUsed) {
+        res.body.cancel().catch(() => {});
+      }
+    }
+  };
+
+  try {
+    return await check('HEAD');
+  } catch {
+    if (raceSignal?.aborted) return false;
+    // Only use ranged GET (never unbounded full GET)
+    try {
+      return await check('GET', { Range: 'bytes=0-1' });
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * Concurrency-capped parallel racing function. Aborts all losing candidates as soon as a winner settles.
  */
 async function raceFirstSuccessful<T>(
   taskFactories: ((signal: AbortSignal) => Promise<T | null>)[],
@@ -85,7 +78,6 @@ async function raceFirstSuccessful<T>(
   if (taskFactories.length === 0) return null;
 
   const controllers = taskFactories.map(() => new AbortController());
-  const tasks = taskFactories.map((factory, i) => () => factory(controllers[i].signal));
 
   return new Promise<T | null>((resolve) => {
     let resolved = false;
@@ -102,12 +94,11 @@ async function raceFirstSuccessful<T>(
     };
 
     const runNext = async () => {
-      if (resolved || nextIndex >= tasks.length) return;
-
+      if (resolved || nextIndex >= taskFactories.length) return;
       const currentIndex = nextIndex++;
 
       try {
-        const result = await tasks[currentIndex]();
+        const result = await taskFactories[currentIndex](controllers[currentIndex].signal);
         if (result !== null) {
           settle(result, currentIndex);
           return;
@@ -117,7 +108,7 @@ async function raceFirstSuccessful<T>(
       } finally {
         completedCount++;
         if (!resolved) {
-          if (completedCount === tasks.length) {
+          if (completedCount === taskFactories.length) {
             settle(null);
           } else {
             runNext();
@@ -126,56 +117,71 @@ async function raceFirstSuccessful<T>(
       }
     };
 
-    const initialBatch = Math.min(concurrencyLimit, tasks.length);
+    const initialBatch = Math.min(concurrencyLimit, taskFactories.length);
     for (let i = 0; i < initialBatch; i++) {
       runNext();
     }
   });
 }
 
+async function getCobaltInstanceList(): Promise<string[]> {
+  const defaults = [
+    'https://rue-cobalt.xenon.zone',
+    'https://cobaltapi.kittycat.boo',
+  ];
+  if (cachedCobaltInstances && Date.now() - cachedCobaltFetchedAt < INSTANCE_CACHE_TTL_MS) {
+    return cachedCobaltInstances;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort('instance list fetch timeout'), 4000);
+  try {
+    const res = await fetch(`${api.baseUrl}/api/yt/instances`, { signal: controller.signal });
+    if (res.ok) {
+      const data = (await res.json()) as any;
+      if (data && Array.isArray(data.cobalt) && data.cobalt.length > 0) {
+        const dynamicList = data.cobalt
+          .map((u: string) => u.replace(/\/$/, ''))
+          .filter((u: string) => !u.includes('co.wuk.sh') && !u.includes('api.cobalt.tools'));
+        cachedCobaltInstances = Array.from(new Set([...dynamicList, ...defaults]));
+        cachedCobaltFetchedAt = Date.now();
+        return cachedCobaltInstances;
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Client Stream Resolver] Failed to fetch dynamic instances from backend:', err?.message || err);
+  } finally {
+    clearTimeout(timeout);
+  }
+  return cachedCobaltInstances || defaults;
+}
+
 /**
- * Resolves a YouTube stream URL entirely on the client browser using public Cobalt and Piped instances.
- * This bypasses datacenter IP blocks on cloud-hosted backends (like Render) since the request is made
- * from the user's residential IP, which matches the IP signature of the resolved tunnel URL.
+ * Resolves a YouTube stream URL using public Cobalt and Piped instances with hedged parallel racing.
  */
 export async function resolveStreamOnClient(
   videoId: string,
   quality: 'high' | 'medium' | 'low',
   excludedUrls: string[] = []
 ): Promise<string | null> {
-  let cobaltInstances = [
-    'https://rue-cobalt.xenon.zone',
-    'https://cobaltapi.kittycat.boo'
+  let cobaltInstances = await getCobaltInstanceList();
+  if (excludedUrls.length > 0) {
+    cobaltInstances = cobaltInstances.filter((inst) => !excludedUrls.some((exc) => inst.includes(exc)));
+  }
+
+  let pipedInstances = [
+    'https://pipedapi.kavin.rocks',
+    'https://pipedapi.adminforge.de',
+    'https://pipedapi.tokhmi.xyz',
   ];
-
-  // Try to fetch dynamic instances from backend
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort('instance list fetch timeout'), 4000);
-    const res = await fetch(`${api.baseUrl}/api/yt/instances`, { signal: controller.signal });
-    clearTimeout(timeout);
-    if (res.ok) {
-      const data = await res.json() as any;
-      if (data && Array.isArray(data.cobalt) && data.cobalt.length > 0) {
-        const dynamicList = data.cobalt
-          .map((u: string) => u.replace(/\/$/, ''))
-          .filter((u: string) => !u.includes('co.wuk.sh') && !u.includes('api.cobalt.tools'));
-        cobaltInstances = Array.from(new Set([...dynamicList, ...cobaltInstances]));
-        console.log('[Client Stream Resolver] Fetched dynamic Cobalt instances:', dynamicList);
-      }
-    }
-  } catch (err: any) {
-    console.warn('[Client Stream Resolver] Failed to fetch dynamic instances from backend:', err?.message || err);
+  if (excludedUrls.length > 0) {
+    pipedInstances = pipedInstances.filter((inst) => !excludedUrls.some((exc) => inst.includes(exc)));
   }
 
-  // Filter excluded instances
-  if (excludedUrls && excludedUrls.length > 0) {
-    cobaltInstances = cobaltInstances.filter(inst => !excludedUrls.some(exc => inst.includes(exc)));
-  }
+  const audioBitrate = quality === 'low' ? '64' : quality === 'medium' ? '128' : '256';
 
-  // Define Cobalt Tasks
   const cobaltTasks = cobaltInstances.map((instance) => async (raceSignal: AbortSignal) => {
-    const { signal, cleanup } = withTimeoutAndRaceSignal(raceSignal, 8000, `Cobalt (${instance})`);
+    const { signal, cleanup } = withTimeoutAndRaceSignal(raceSignal, 7000, `Cobalt (${instance})`);
     try {
       const res = await fetch(instance, {
         method: 'POST',
@@ -186,102 +192,87 @@ export async function resolveStreamOnClient(
         body: JSON.stringify({
           url: `https://www.youtube.com/watch?v=${videoId}`,
           downloadMode: 'audio',
-          audioFormat: 'mp3',
-          alwaysProxy: true
+          audioFormat: 'best',
+          audioBitrate,
+          alwaysProxy: true,
         }),
-        signal
+        signal,
       });
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-      const data = await res.json() as any;
+      if (!res.ok) return null;
+      const data = (await res.json()) as any;
       if (data && data.url) {
-        console.log(`[Client Stream Resolver] Resolved via Cobalt (${instance}):`, data.url);
-        const isValid = await validateClientMediaUrl(data.url);
-        if (isValid) {
-          return data.url;
-        }
-        throw new Error("Resolved Cobalt URL failed content-type or availability validation");
+        const isValid = await validateClientMediaUrl(data.url, 3000, raceSignal);
+        if (isValid) return data.url as string;
       }
-      throw new Error("No URL returned");
-    } catch (err: any) {
-      console.warn(`[Client Stream Resolver] Failed via Cobalt (${instance}):`, err?.message || err);
+      return null;
+    } catch {
       return null;
     } finally {
       cleanup();
     }
   });
-
-  const rawResolvedUrl = await raceFirstSuccessful(cobaltTasks, 3);
-  if (rawResolvedUrl) {
-    // Return same-origin backend relay proxy URL instead of raw third-party URL
-    const backendRelayUrl = `${api.baseUrl}/api/yt/proxy?url=${encodeURIComponent(rawResolvedUrl)}&videoId=${videoId}`;
-    return backendRelayUrl;
-  }
-
-  console.log('[Client Stream Resolver] All Cobalt instances failed. Trying Piped instances in parallel...');
-
-  let pipedInstances = [
-    'https://pipedapi.kavin.rocks',
-    'https://pipedapi.adminforge.de',
-    'https://pipedapi.tokhmi.xyz'
-  ];
-
-  if (excludedUrls && excludedUrls.length > 0) {
-    pipedInstances = pipedInstances.filter(inst => !excludedUrls.some(exc => inst.includes(exc)));
-  }
 
   const pipedTasks = pipedInstances.map((instance) => async (raceSignal: AbortSignal) => {
     const { signal, cleanup } = withTimeoutAndRaceSignal(raceSignal, 4000, `Piped (${instance})`);
     try {
       const res = await fetch(`${instance}/streams/${videoId}`, { signal });
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-      const data = await res.json() as any;
-      if (data && data.audioStreams && data.audioStreams.length > 0) {
-        let streams = data.audioStreams.filter((s: any) => s.url);
-        streams.sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0));
+      if (!res.ok) return null;
+      const data = (await res.json()) as any;
+      if (data && Array.isArray(data.audioStreams) && data.audioStreams.length > 0) {
+        const scorePipedStream = (s: any): number => {
+          const br = Number(s.bitrate) || 0;
+          const kbps = br > 1000 ? br / 1000 : br;
+          const meta = `${s.mimeType || ''} ${s.codec || ''}`.toLowerCase();
+          let eff = 1.0;
+          if (meta.includes('flac') || meta.includes('alac')) eff = 10.0;
+          else if (meta.includes('opus')) eff = 1.28;
+          else if (meta.includes('vorbis')) eff = 1.1;
+          else if (meta.includes('mp4a.40.5')) eff = 0.82;
+          else if (meta.includes('mp3') || meta.includes('mpeg')) eff = 0.78;
+          return kbps * eff;
+        };
+        const streams = data.audioStreams.filter((s: any) => s.url);
+        streams.sort((a: any, b: any) => scorePipedStream(b) - scorePipedStream(a));
         let selected = streams[0];
-        if (quality === 'low') {
-          selected = streams[streams.length - 1];
-        } else if (quality === 'medium') {
-          selected = streams[Math.floor(streams.length / 2)];
-        }
-        if (selected && selected.url) {
-          console.log(`[Client Stream Resolver] Resolved via Piped (${instance}):`, selected.url);
-          const isValid = await validateClientMediaUrl(selected.url);
-          if (isValid) {
-            return selected.url;
-          }
-          throw new Error("Resolved Piped URL failed content-type or availability validation");
+        if (quality === 'low') selected = streams[streams.length - 1];
+        else if (quality === 'medium') selected = streams[Math.floor(streams.length / 2)];
+        if (selected?.url) {
+          const isValid = await validateClientMediaUrl(selected.url, 3000, raceSignal);
+          if (isValid) return selected.url as string;
         }
       }
-      throw new Error("No streams returned");
-    } catch (err: any) {
-      console.warn(`[Client Stream Resolver] Failed via Piped (${instance}):`, err?.message || err);
+      return null;
+    } catch {
       return null;
     } finally {
       cleanup();
     }
   });
 
-  const rawPipedUrl = await raceFirstSuccessful(pipedTasks, 3);
-  if (rawPipedUrl) {
-    const backendRelayUrl = `${api.baseUrl}/api/yt/proxy?url=${encodeURIComponent(rawPipedUrl)}&videoId=${videoId}`;
-    return backendRelayUrl;
+  // Hedged race: run Cobalt immediately and interleave Piped after first batch so slower Cobalt doesn't stall playback
+  const interleaved: ((signal: AbortSignal) => Promise<string | null>)[] = [];
+  const maxLen = Math.max(cobaltTasks.length, pipedTasks.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < cobaltTasks.length) interleaved.push(cobaltTasks[i]);
+    if (i < pipedTasks.length) interleaved.push(pipedTasks[i]);
   }
 
+  const rawResolvedUrl = await raceFirstSuccessful(interleaved, 4);
+  if (rawResolvedUrl) {
+    return `${api.baseUrl}/api/yt/proxy?url=${encodeURIComponent(rawResolvedUrl)}&videoId=${videoId}`;
+  }
   return null;
 }
 
 export function isBackendCloudHosted(): boolean {
   const url = api.baseUrl.toLowerCase();
-  return !url.includes('localhost') &&
-         !url.includes('127.0.0.1') &&
-         !url.includes('192.168.');
+  return !url.includes('localhost') && !url.includes('127.0.0.1') && !url.includes('192.168.');
 }
 
 const PIPED_DURATION_INSTANCES = [
   'https://pipedapi.kavin.rocks',
   'https://pipedapi.adminforge.de',
-  'https://pipedapi.tokhmi.xyz'
+  'https://pipedapi.tokhmi.xyz',
 ];
 
 const INVIDIOUS_DURATION_INSTANCES = [
@@ -289,67 +280,49 @@ const INVIDIOUS_DURATION_INSTANCES = [
   'https://invidious.nerdvpn.de',
   'https://invidious.drgns.space',
   'https://yewtu.be',
-  'https://invidious.projectsegfau.lt'
+  'https://invidious.projectsegfau.lt',
 ];
 
 /**
- * Fetches the duration of a video directly from public Invidious or Piped instances on the client side.
- * This bypasses the blocked cloud backend server.
+ * Fetches track duration using raceFirstSuccessful so losing fetches are immediately aborted.
  */
 export async function fetchDurationOnClient(videoId: string): Promise<number | null> {
-  // Try Piped instances first
-  const pipedPromises = PIPED_DURATION_INSTANCES.map(async (instance) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(`Piped duration lookup timed out (${instance})`), 4000);
+  const pipedTasks = PIPED_DURATION_INSTANCES.map((instance) => async (raceSignal: AbortSignal) => {
+    const { signal, cleanup } = withTimeoutAndRaceSignal(raceSignal, 4000, `PipedDuration (${instance})`);
     try {
-      const res = await fetch(`${instance}/streams/${videoId}`, {
-        signal: controller.signal
-      });
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-      const data = await res.json() as any;
+      const res = await fetch(`${instance}/streams/${videoId}`, { signal });
+      if (!res.ok) return null;
+      const data = (await res.json()) as any;
       if (data && typeof data.duration === 'number' && data.duration > 0) {
-        console.log(`[Duration Resolver] Resolved duration via Piped (${instance}):`, data.duration);
-        return data.duration;
+        return data.duration as number;
       }
-      throw new Error("No duration in response");
+      return null;
+    } catch {
+      return null;
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   });
 
-  try {
-    const resolvedDuration = await Promise.any(pipedPromises);
-    if (resolvedDuration) return resolvedDuration;
-  } catch (err) {
-    console.warn('[Duration Resolver] Failed to fetch duration via Piped. Trying Invidious...');
-  }
+  const pipedDuration = await raceFirstSuccessful(pipedTasks, 3);
+  if (pipedDuration) return pipedDuration;
 
-  // Fallback to Invidious instances
-  const invidiousPromises = INVIDIOUS_DURATION_INSTANCES.map(async (instance) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(`Invidious duration lookup timed out (${instance})`), 4000);
+  const invidiousTasks = INVIDIOUS_DURATION_INSTANCES.map((instance) => async (raceSignal: AbortSignal) => {
+    const { signal, cleanup } = withTimeoutAndRaceSignal(raceSignal, 4000, `InvidiousDuration (${instance})`);
     try {
-      const res = await fetch(`${instance}/api/v1/videos/${videoId}?fields=lengthSeconds`, {
-        signal: controller.signal
-      });
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-      const data = await res.json() as any;
+      const res = await fetch(`${instance}/api/v1/videos/${videoId}?fields=lengthSeconds`, { signal });
+      if (!res.ok) return null;
+      const data = (await res.json()) as any;
       if (data && typeof data.lengthSeconds === 'number' && data.lengthSeconds > 0) {
-        console.log(`[Duration Resolver] Resolved duration via Invidious (${instance}):`, data.lengthSeconds);
-        return data.lengthSeconds;
+        return data.lengthSeconds as number;
       }
-      throw new Error("No duration in response");
+      return null;
+    } catch {
+      return null;
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   });
 
-  try {
-    const resolvedDuration = await Promise.any(invidiousPromises);
-    if (resolvedDuration) return resolvedDuration;
-  } catch (err) {
-    console.error('[Duration Resolver] Failed to fetch duration from all client-side sources.');
-  }
-
-  return null;
+  return raceFirstSuccessful(invidiousTasks, 3);
 }

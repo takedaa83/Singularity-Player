@@ -4,32 +4,45 @@ import { api } from './api';
 
 let pipVideoElement: HTMLVideoElement | null = null;
 let pipCanvasElement: HTMLCanvasElement | null = null;
-let pipAnimFrameId: number | null = null;
+let pipStream: MediaStream | null = null;
+let pipRenderTimer: ReturnType<typeof setInterval> | null = null;
 let cachedCoverImg: HTMLImageElement | null = null;
 let cachedCoverUrl: string | null = null;
+let cachedBgGrad: CanvasGradient | null = null;
 
-function parseCurrentLrcLine(lrc: string, currentTime: number): string {
-  if (!lrc) return '';
-  const lines = lrc.split('\n');
-  let currentText = '';
+// Pre-parsed LRC cache & reusable spectrum buffer (zero per-frame allocations)
+let cachedLrcRaw: string | null = null;
+let cachedLrcLines: Array<{ time: number; text: string }> = [];
+const pipFreqData = new Uint8Array(32);
 
-  for (const line of lines) {
+function getParsedLrc(lrc: string): Array<{ time: number; text: string }> {
+  if (lrc === cachedLrcRaw) return cachedLrcLines;
+  cachedLrcRaw = lrc;
+  const parsed: Array<{ time: number; text: string }> = [];
+  for (const line of lrc.split('\n')) {
     const match = line.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/);
     if (match) {
-      const min = parseInt(match[1], 10);
-      const sec = parseFloat(match[2]);
-      const time = min * 60 + sec;
-      if (currentTime >= time) {
-        currentText = match[3].trim();
-      } else {
-        break;
-      }
+      parsed.push({
+        time: parseInt(match[1], 10) * 60 + parseFloat(match[2]),
+        text: match[3].trim(),
+      });
     }
   }
-  return currentText;
+  cachedLrcLines = parsed;
+  return parsed;
 }
 
-export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
+function findCurrentLyricLine(lrc: string, currentTime: number): string {
+  const lines = getParsedLrc(lrc);
+  let text = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (currentTime >= lines[i].time) text = lines[i].text;
+    else break;
+  }
+  return text;
+}
+
+export async function togglePictureInPictureMiniPlayer(_track?: unknown, _isPlaying?: boolean): Promise<boolean> {
   if (document.pictureInPictureElement) {
     await document.exitPictureInPicture().catch(() => {});
     cleanupPiP();
@@ -41,10 +54,19 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
       pipCanvasElement = document.createElement('canvas');
       pipCanvasElement.width = 512;
       pipCanvasElement.height = 512;
+      cachedBgGrad = null;
     }
 
     const ctx = pipCanvasElement.getContext('2d');
     if (!ctx) return false;
+
+    if (!cachedBgGrad) {
+      const grad = ctx.createLinearGradient(0, 0, pipCanvasElement.width, pipCanvasElement.height);
+      grad.addColorStop(0, '#0a0a0f');
+      grad.addColorStop(0.5, '#13111c');
+      grad.addColorStop(1, '#050508');
+      cachedBgGrad = grad;
+    }
 
     if (!pipVideoElement) {
       pipVideoElement = document.createElement('video');
@@ -54,48 +76,42 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
       document.body.appendChild(pipVideoElement);
     }
 
-    const stream = pipCanvasElement.captureStream(30);
-    pipVideoElement.srcObject = stream;
-
+    pipStream = pipCanvasElement.captureStream(30);
+    pipVideoElement.srcObject = pipStream;
     await pipVideoElement.play().catch(() => {});
 
-    // Render loop for PiP canvas window
     const renderPiPCanvas = () => {
       if (!ctx || !pipCanvasElement) return;
-
       const width = pipCanvasElement.width;
       const height = pipCanvasElement.height;
       const { currentTrack, isPlaying } = usePlayerStore.getState();
       const { currentTime, duration } = timeStore.getSnapshot();
 
-      // Load cover art if changed
-      const rawCover = currentTrack ? api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId) : null;
+      const rawCover = currentTrack
+        ? api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId)
+        : null;
       if (rawCover && rawCover !== cachedCoverUrl) {
         cachedCoverUrl = rawCover;
+        cachedCoverImg = null;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.src = rawCover;
-        img.onload = () => { cachedCoverImg = img; };
+        img.onload = () => {
+          if (cachedCoverUrl === rawCover) cachedCoverImg = img;
+        };
       } else if (!rawCover) {
         cachedCoverUrl = null;
         cachedCoverImg = null;
       }
 
-      // Background Gradient Mesh
-      const grad = ctx.createLinearGradient(0, 0, width, height);
-      grad.addColorStop(0, '#0a0a0f');
-      grad.addColorStop(0.5, '#13111c');
-      grad.addColorStop(1, '#050508');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = cachedBgGrad || '#0a0a0f';
       ctx.fillRect(0, 0, width, height);
 
-      // Subtle Ambient Glow
       ctx.beginPath();
       ctx.arc(width / 2, 170, 140, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(245, 158, 11, 0.12)';
       ctx.fill();
 
-      // Render Squircle Album Art
       const artSize = 190;
       const artX = (width - artSize) / 2;
       const artY = 55;
@@ -105,7 +121,7 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
       ctx.roundRect(artX, artY, artSize, artSize, 24);
       ctx.clip();
 
-      if (cachedCoverImg && cachedCoverImg.complete) {
+      if (cachedCoverImg && cachedCoverImg.complete && cachedCoverImg.naturalWidth > 0) {
         ctx.drawImage(cachedCoverImg, artX, artY, artSize, artSize);
       } else {
         ctx.fillStyle = '#262626';
@@ -118,14 +134,12 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
       }
       ctx.restore();
 
-      // Artwork border ring
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(artX, artY, artSize, artSize, 24);
       ctx.stroke();
 
-      // Track Title & Artist
       ctx.textAlign = 'center';
       ctx.textBaseline = 'alphabetic';
 
@@ -140,8 +154,7 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
         const artist = currentTrack.artist.length > 30 ? currentTrack.artist.substring(0, 28) + '...' : currentTrack.artist;
         ctx.fillText(artist, width / 2, 312);
 
-        // Live Synchronized Karaoke Lyric Line
-        const currentLyric = currentTrack.syncedLyrics ? parseCurrentLrcLine(currentTrack.syncedLyrics, currentTime) : '';
+        const currentLyric = currentTrack.syncedLyrics ? findCurrentLyricLine(currentTrack.syncedLyrics, currentTime) : '';
         if (currentLyric) {
           ctx.fillStyle = '#38bdf8';
           ctx.font = 'bold 16px sans-serif';
@@ -154,12 +167,9 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
         ctx.fillText('Singularity Player', width / 2, 295);
       }
 
-      // Dancing Audio Spectrum Visualizer Bars
       const analyser = audioEngine.getAnalyser();
       if (analyser && isPlaying) {
-        const freqData = new Uint8Array(32);
-        analyser.getByteFrequencyData(freqData as any);
-
+        analyser.getByteFrequencyData(pipFreqData);
         const barCount = 28;
         const totalBarWidth = width - 120;
         const barW = totalBarWidth / barCount - 3;
@@ -167,11 +177,10 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
         const baseBarY = 430;
 
         for (let i = 0; i < barCount; i++) {
-          const val = freqData[i] || 0;
+          const val = pipFreqData[i] || 0;
           const barH = Math.max(4, (val / 255) * 35);
           const bx = startX + i * (barW + 3);
           const by = baseBarY - barH;
-
           ctx.fillStyle = `rgba(245, 158, 11, ${0.4 + (val / 255) * 0.6})`;
           ctx.beginPath();
           ctx.roundRect(bx, by, barW, barH, 2);
@@ -179,7 +188,6 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
         }
       }
 
-      // Progress Bar
       const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
       const barX = 50;
       const barY = height - 55;
@@ -196,16 +204,15 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
       ctx.roundRect(barX, barY, barWidth * progress, barHeight, 3);
       ctx.fill();
 
-      // Status indicator
       ctx.fillStyle = isPlaying ? '#10b981' : '#f43f5e';
       ctx.beginPath();
       ctx.arc(width / 2, height - 22, 5, 0, Math.PI * 2);
       ctx.fill();
-
-      pipAnimFrameId = requestAnimationFrame(renderPiPCanvas);
     };
 
     renderPiPCanvas();
+    if (pipRenderTimer) clearInterval(pipRenderTimer);
+    pipRenderTimer = setInterval(renderPiPCanvas, 33); // ~30fps matching captureStream(30)
 
     if (pipVideoElement.readyState < 1) {
       await new Promise<void>((resolve) => {
@@ -220,11 +227,7 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
     }
 
     await pipVideoElement.requestPictureInPicture();
-
-    pipVideoElement.addEventListener('leavepictureinpicture', () => {
-      cleanupPiP();
-    }, { once: true });
-
+    pipVideoElement.addEventListener('leavepictureinpicture', () => cleanupPiP(), { once: true });
     return true;
   } catch (err) {
     console.warn('[PiP MiniPlayer Error]:', err);
@@ -234,9 +237,15 @@ export async function togglePictureInPictureMiniPlayer(): Promise<boolean> {
 }
 
 function cleanupPiP() {
-  if (pipAnimFrameId !== null) {
-    cancelAnimationFrame(pipAnimFrameId);
-    pipAnimFrameId = null;
+  if (pipRenderTimer !== null) {
+    clearInterval(pipRenderTimer);
+    pipRenderTimer = null;
+  }
+  if (pipStream) {
+    for (const track of pipStream.getTracks()) {
+      track.stop();
+    }
+    pipStream = null;
   }
   if (pipVideoElement) {
     pipVideoElement.srcObject = null;

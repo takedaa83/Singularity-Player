@@ -12,7 +12,16 @@ import { useBatchStore } from '../../stores/batchStore';
 import { api } from '../../utils/api';
 import { formatDuration } from '../../utils/formatDuration';
 import { PlaylistGenerator } from '../../services/playlistGenerator';
-import { useGsapHover } from '../../hooks/useGsap';
+
+// Track already-prefetched video IDs across hover events (bounded LRU)
+const hoveredPrefetchSet = new Set<string>();
+function recordPrefetched(id: string) {
+  if (hoveredPrefetchSet.size >= 300) {
+    const oldest = hoveredPrefetchSet.values().next().value;
+    if (oldest !== undefined) hoveredPrefetchSet.delete(oldest);
+  }
+  hoveredPrefetchSet.add(id);
+}
 
 interface TrackCardProps {
   track: Track;
@@ -40,12 +49,12 @@ export const TrackCard: React.FC<TrackCardProps> = memo(({
   const addToQueue = usePlayerStore(state => state.addToQueue);
   const playNext = usePlayerStore(state => state.playNext);
   const setQueue = usePlayerStore(state => state.setQueue);
-  const { toggleFavorite, deleteTrack, getAllTracks } = useLibraryDB();
+  const { toggleFavorite, deleteTrack } = useLibraryDB();
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const cardRef = useGsapHover<HTMLDivElement>(1.015, -1);
-  const [downloading, setDownloading] = useState(false);
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  const [downloading] = useState(false);
   const [contextMenuPosition, setContextMenuPosition] = useState<{ top: number; left: number } | null>(null);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
 
@@ -133,17 +142,16 @@ export const TrackCard: React.FC<TrackCardProps> = memo(({
   };
 
   const handleMouseEnter = () => {
-    if (track.source === 'youtube' && track.videoId) {
+    if (track.source === 'youtube' && track.videoId && !hoveredPrefetchSet.has(track.videoId)) {
+      const vid = track.videoId;
       if (prefetchTimeoutRef.current) {
         clearTimeout(prefetchTimeoutRef.current);
       }
       prefetchTimeoutRef.current = setTimeout(() => {
-        fetch(`${api.baseUrl}/api/yt/prefetch`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ videoIds: [track.videoId] })
-        }).catch(() => {});
-      }, 150); // 150ms debounce
+        if (hoveredPrefetchSet.has(vid)) return;
+        recordPrefetched(vid);
+        api.ytPrefetch([vid]);
+      }, 150);
     }
   };
 
@@ -365,30 +373,32 @@ export const TrackCard: React.FC<TrackCardProps> = memo(({
           </button>
         </div>
       </div>
-      <TrackContextMenu
-        track={track}
-        anchorPosition={contextMenuPosition}
-        onClose={() => setContextMenuPosition(null)}
-        onPlay={handlePlayClick}
-        onAddToPlaylist={() => setShowAddToPlaylist(true)}
-        onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
-        onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
-        onToggleFavorite={handleFavoriteClick}
-        onDownload={async () => {
-          try {
-            useDownloadStore.getState().enqueue(track);
-            toast('Added to download queue', 'info');
-          } catch (err) {
-            console.error('Download enqueue failed:', err);
-          }
-        }}
-        onAddToBatch={handleAddToBatch}
-        onDelete={track.source === 'local' ? handleDeleteClick : undefined}
-        onGoToArtist={() => navigate(`/artist/${encodeURIComponent(track.artist)}`)}
-        onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
-        isFavorite={liked}
-        onCreateSimilarPlaylist={handleCreateSimilarPlaylist}
-      />
+      {contextMenuPosition && (
+        <TrackContextMenu
+          track={track}
+          anchorPosition={contextMenuPosition}
+          onClose={() => setContextMenuPosition(null)}
+          onPlay={handlePlayClick}
+          onAddToPlaylist={() => setShowAddToPlaylist(true)}
+          onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
+          onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
+          onToggleFavorite={handleFavoriteClick}
+          onDownload={async () => {
+            try {
+              useDownloadStore.getState().enqueue(track);
+              toast('Added to download queue', 'info');
+            } catch (err) {
+              console.error('Download enqueue failed:', err);
+            }
+          }}
+          onAddToBatch={handleAddToBatch}
+          onDelete={track.source === 'local' ? handleDeleteClick : undefined}
+          onGoToArtist={() => navigate(`/artist/${encodeURIComponent(track.artist)}`)}
+          onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
+          isFavorite={liked}
+          onCreateSimilarPlaylist={handleCreateSimilarPlaylist}
+        />
+      )}
 
       {showAddToPlaylist && (
         <AddToPlaylistModal

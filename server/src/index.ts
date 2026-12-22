@@ -46,15 +46,32 @@ app.use(helmet({
 
 app.use(compression({
   filter: (req, res) => {
-    // Skip compression for audio streaming and download routes to keep Accept-Ranges intact
-    if (req.path.includes('/stream') || req.path.includes('/download') || req.path.includes('/yt/')) {
+    // Skip compression for binary audio streaming, downloads, and SSE routes
+    if (
+      req.path.startsWith('/api/stream') ||
+      req.path.startsWith('/api/download') ||
+      req.path.startsWith('/api/yt/stream') ||
+      req.path.startsWith('/api/yt/proxy') ||
+      req.path.startsWith('/api/yt/download') ||
+      req.path.startsWith('/api/downloads/file') ||
+      req.path.startsWith('/api/downloads/progress')
+    ) {
+      return false;
+    }
+    const contentType = String(res.getHeader('Content-Type') || '').toLowerCase();
+    if (
+      contentType.startsWith('audio/') ||
+      contentType.startsWith('video/') ||
+      contentType.includes('text/event-stream') ||
+      contentType.includes('application/octet-stream')
+    ) {
       return false;
     }
     return compression.filter(req, res);
   }
 }));
 
-const allowedOrigins = [
+const defaultAllowedOrigins = [
   'http://localhost:5173',
   'http://localhost:8000',
   'http://localhost:3001',
@@ -63,10 +80,17 @@ const allowedOrigins = [
   'http://127.0.0.1:3001',
 ];
 
+const envAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowAllOrigins = envAllowedOrigins.includes('*');
+const allowedOrigins = envAllowedOrigins.length > 0 ? envAllowedOrigins : defaultAllowedOrigins;
+
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (Electron native, file://, local server requests)
-    if (!origin || origin === 'null' || allowedOrigins.includes(origin)) {
+    if (!origin || origin === 'null' || allowAllOrigins || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
     return callback(new Error('Cross-Origin Request Blocked by Singularity Security Policy'));
@@ -82,7 +106,8 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '50mb' }));
+app.use('/api/sync/push', express.json({ limit: '25mb' }));
+app.use(express.json({ limit: '1mb' }));
 
 // Rate Limiting — Configurable via environment variables
 const generalLimiter = rateLimit({
@@ -109,13 +134,12 @@ app.use('/api/upload', uploadLimiter, uploadRouter);
 app.use('/api/stream', streamRouter); // streaming route (no rate limiting to support seeking and Range requests)
 app.use('/api/download', downloadRouter); // downloading route (no rate limiting to support large file downloads)
 
-// Exempt streaming/downloading endpoints under /api/yt from rate limiting
+// Exempt streaming/downloading endpoints under /api/yt from rate limiting (match req.path only)
 const ytLimiter = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (
     req.path.startsWith('/stream') ||
     req.path.startsWith('/download') ||
-    req.originalUrl.includes('/stream') ||
-    req.originalUrl.includes('/download')
+    req.path.startsWith('/proxy')
   ) {
     return next();
   }
@@ -125,13 +149,11 @@ app.use('/api/yt', ytLimiter, ytRouter);
 
 app.use('/api/lyrics', generalLimiter, lyricsRouter);
 
-// Exempt streaming/SSE endpoints under /api/downloads from rate limiting
+// Exempt streaming/SSE endpoints under /api/downloads from rate limiting (match req.path only)
 const downloadsLimiter = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (
     req.path.startsWith('/file') ||
-    req.path.startsWith('/progress') ||
-    req.originalUrl.includes('/file') ||
-    req.originalUrl.includes('/progress')
+    req.path.startsWith('/progress')
   ) {
     return next();
   }
@@ -151,17 +173,22 @@ app.get('/api/proxy-image', (req, res) => {
     return;
   }
   
-  // If local server cover art, serve directly or redirect
-  if (imageUrl.startsWith('/api/covers/') || imageUrl.startsWith('/') || imageUrl.startsWith('http://localhost') || imageUrl.startsWith('http://127.0.0.1')) {
+  // If local cover art path, redirect strictly within /api/covers/ (reject // protocol-relative URLs)
+  if (imageUrl.startsWith('/api/covers/') && !imageUrl.startsWith('//')) {
     res.redirect(imageUrl);
     return;
   }
 
-  let parsedUrl;
+  let parsedUrl: URL;
   try {
     parsedUrl = new URL(imageUrl);
   } catch (err) {
     res.status(400).json({ error: 'Invalid URL format' });
+    return;
+  }
+
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    res.status(400).json({ error: 'Only HTTP/HTTPS image URLs are allowed' });
     return;
   }
 
@@ -183,29 +210,77 @@ app.get('/api/proxy-image', (req, res) => {
     return;
   }
 
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB safety cap
   try {
-    const httpLib = imageUrl.startsWith('https') ? require('https') : require('http');
-    const proxyReq = httpLib.request(imageUrl, (proxyRes: any) => {
+    const httpLib = parsedUrl.protocol === 'https:' ? https : http;
+    const proxyReq = httpLib.request(parsedUrl.toString(), { timeout: 8000 }, (proxyRes) => {
       if (proxyRes.statusCode && proxyRes.statusCode >= 400) {
-        res.status(proxyRes.statusCode).json({ error: `Image server returned ${proxyRes.statusCode}` });
+        proxyRes.resume();
+        if (!res.headersSent) {
+          res.status(proxyRes.statusCode).json({ error: `Image server returned ${proxyRes.statusCode}` });
+        }
+        return;
+      }
+
+      const contentType = String(proxyRes.headers['content-type'] || '').toLowerCase();
+      if (contentType && !contentType.startsWith('image/')) {
+        proxyRes.resume();
+        if (!res.headersSent) {
+          res.status(415).json({ error: 'Upstream resource is not an image' });
+        }
+        return;
+      }
+
+      const contentLength = Number(proxyRes.headers['content-length'] || 0);
+      if (contentLength > MAX_IMAGE_BYTES) {
+        proxyRes.resume();
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Image too large' });
+        }
         return;
       }
       
-      res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'image/jpeg');
+      res.setHeader('Content-Type', contentType || 'image/jpeg');
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+
+      let received = 0;
+      proxyRes.on('data', (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > MAX_IMAGE_BYTES) {
+          proxyReq.destroy();
+          proxyRes.destroy();
+          if (!res.writableEnded) res.end();
+        }
+      });
       proxyRes.pipe(res);
+    });
+
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy(new Error('Image proxy timeout'));
     });
     
     proxyReq.on('error', (e: any) => {
-      console.error('[Image Proxy] HTTP error:', e);
-      res.status(500).json({ error: 'Proxy request failed' });
+      console.error('[Image Proxy] HTTP error:', e?.message || e);
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Proxy request failed' });
+      } else if (!res.destroyed) {
+        res.end();
+      }
+    });
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        proxyReq.destroy();
+      }
     });
     
     proxyReq.end();
   } catch (e) {
     console.error('[Image Proxy] Error:', e);
-    res.status(500).json({ error: 'Failed to proxy image' });
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to proxy image' });
+    }
   }
 });
 
@@ -295,9 +370,10 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 });
 
 // Start server
+let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
 const server = app.listen(PORT, async () => {
   console.log(`[Server] Running on http://localhost:${PORT}`);
-  console.log(`[Server] CORS origins: * (all origins allowed)`);
+  console.log(`[Server] CORS origins: ${allowAllOrigins ? '* (all origins allowed)' : allowedOrigins.join(', ')}`);
   await ensureYtDlpBinary();
   preWarmClient();
   checkCookieHealth().catch(() => {});
@@ -307,36 +383,49 @@ const server = app.listen(PORT, async () => {
   if (PUBLIC_URL) {
     const pingIntervalMs = 10 * 60 * 1000; // ping every 10 minutes
     console.log(`[Keep-Alive] Configured to self-ping ${PUBLIC_URL} every 10 minutes`);
-    setInterval(() => {
+    keepAliveInterval = setInterval(() => {
       const healthUrl = `${PUBLIC_URL.replace(/\/$/, '')}/api/health`;
       console.log(`[Keep-Alive] Sending self-ping to ${healthUrl}...`);
       
       const clientLib = healthUrl.startsWith('https') ? https : http;
-      clientLib.get(healthUrl, (res) => {
+      const req = clientLib.get(healthUrl, { timeout: 10000 }, (res) => {
+        res.resume(); // drain response body to free socket
         console.log(`[Keep-Alive] Self-ping status code: ${res.statusCode}`);
-      }).on('error', (err) => {
+      });
+      req.on('timeout', () => req.destroy(new Error('Keep-alive timeout')));
+      req.on('error', (err) => {
         console.error('[Keep-Alive] Self-ping failed:', err.message);
       });
     }, pingIntervalMs);
+    keepAliveInterval.unref?.();
   } else {
     console.log('[Keep-Alive] PUBLIC_URL not set. Self-pinging is disabled.');
   }
 });
 
 // Graceful shutdown
+let shuttingDown = false;
 const gracefulShutdown = (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[Server] ${signal} received — shutting down gracefully`);
+  if (keepAliveInterval) {
+    clearInterval(keepAliveInterval);
+    keepAliveInterval = null;
+  }
+  const forceTimer = setTimeout(() => process.exit(0), 5000);
+  forceTimer.unref?.();
   server.close(() => {
     console.log('[Server] HTTP server closed.');
+    clearTimeout(forceTimer);
+    process.exit(0);
   });
   try {
     ytdlpPool.shutdownAll();
   } catch (err) {
     console.error('[Server] Error shutting down yt-dlp process pool:', err);
   }
-  setTimeout(() => process.exit(0), 500);
 };
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));

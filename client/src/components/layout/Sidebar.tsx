@@ -2,9 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Music, Heart, FolderHeart, ListMusic, Plus, Download, Upload, Trash2,
-  Sliders, Search, Home, Clock, Settings, ChevronDown, ChevronRight, ChevronLeft, Package, User, Sparkles, Radio
+  Sliders, Home, Clock, Settings, ChevronDown, ChevronRight, ChevronLeft, Package, User, Sparkles, Radio, BarChart3
 } from 'lucide-react';
-import { Box, Typography, IconButton, Tooltip, Divider } from '@mui/material';
+import { IconButton, Tooltip } from '@mui/material';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { Playlist } from '../../types';
 import { tokens } from '../../theme/muiTheme';
@@ -33,6 +33,92 @@ interface SidebarProps {
   onOpenAiPlaylistStudio?: () => void;
   onOpenListenTogether?: () => void;
 }
+
+interface SidebarNavButtonProps {
+  id: string;
+  icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+  label: string;
+  active: boolean;
+  sidebarCollapsed: boolean;
+  onSelect: (id: string) => void;
+}
+
+const SidebarNavButton: React.FC<SidebarNavButtonProps> = React.memo(({
+  id,
+  icon: Icon,
+  label,
+  active,
+  sidebarCollapsed,
+  onSelect,
+}) => {
+  const buttonContent = (
+    <button
+      onClick={() => onSelect(id)}
+      aria-label={`Navigate to ${label}`}
+      className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center py-2.5 px-0' : 'gap-3 px-3 py-2.5'} rounded-xl text-[13px] font-medium transition-colors duration-200 relative group active:scale-[0.98] ${
+        active
+          ? 'text-white font-semibold'
+          : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+      }`}
+      style={active ? {
+        background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%)',
+        border: '1px solid rgba(255, 255, 255, 0.08)',
+        boxShadow: '0 4px 16px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+      } : {
+        border: '1px solid transparent',
+      }}
+    >
+      <Icon
+        className={`w-[18px] h-[18px] shrink-0 transition-transform duration-200 ${
+          active 
+            ? 'text-primary opacity-100 scale-105' 
+            : 'text-slate-400 group-hover:text-white opacity-75 group-hover:opacity-100 group-hover:scale-105'
+        }`}
+        style={active ? {
+          filter: 'drop-shadow(0 0 8px rgba(var(--primary-rgb), 0.5))',
+        } : undefined}
+      />
+      {!sidebarCollapsed && <span className="transition-colors tracking-wide">{label}</span>}
+      {active && (
+        <motion.div
+          layoutId="sidebar-indicator"
+          className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-primary"
+          style={{
+            height: 20,
+            boxShadow: '0 0 12px rgba(var(--primary-rgb), 0.8), 0 0 20px rgba(var(--primary-rgb), 0.4)',
+          }}
+          transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
+        />
+      )}
+    </button>
+  );
+
+  if (sidebarCollapsed) {
+    return (
+      <Tooltip title={label} placement="right" arrow>
+        {buttonContent}
+      </Tooltip>
+    );
+  }
+  return buttonContent;
+});
+SidebarNavButton.displayName = 'SidebarNavButton';
+
+const MAIN_NAV = [
+  { id: 'home', icon: Home, label: 'Home' },
+  { id: 'library', icon: FolderHeart, label: 'Library' },
+  { id: 'artists', icon: User, label: 'Artists' },
+  { id: 'favorites', icon: Heart, label: 'Favorites' },
+  { id: 'history', icon: Clock, label: 'History' },
+];
+
+const TOOLS_NAV = [
+  { id: 'insights', icon: BarChart3, label: 'Insights' },
+  { id: 'capsule', icon: Sparkles, label: 'Time Capsule' },
+  { id: 'downloads', icon: Download, label: 'Downloads' },
+  { id: 'batch-download', icon: Package, label: 'Batch Packager' },
+  { id: 'settings', icon: Settings, label: 'Settings' },
+];
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
@@ -66,12 +152,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const setSidebarCollapsed = useSettingsStore((s) => s.setSidebarCollapsed);
 
   useEffect(() => {
+    let cancelled = false;
     const loadPlaylists = async () => {
-      const data = await getAllPlaylists();
-      setPlaylists(data);
+      try {
+        const data = await getAllPlaylists();
+        if (!cancelled) setPlaylists(data);
+      } catch (err) {
+        console.error('Failed to load playlists:', err);
+      }
     };
     loadPlaylists();
-  }, [refreshTrigger]);
+    return () => { cancelled = true; };
+  }, [refreshTrigger, getAllPlaylists]);
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,37 +212,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
       a.href = url;
       a.download = `singularity_backup_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
       console.error('Backup failed:', e);
     }
   };
 
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     try {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        try {
-          const backup = JSON.parse(event.target?.result as string);
-          if (Array.isArray(backup.tracks)) {
-            for (const track of backup.tracks) await saveTrack(track);
+      const text = await file.text();
+      const backup = JSON.parse(text);
+      const writes: Promise<unknown>[] = [];
+      if (Array.isArray(backup.tracks)) {
+        for (const track of backup.tracks) writes.push(saveTrack(track));
+      }
+      if (Array.isArray(backup.playlists)) {
+        for (const playlist of backup.playlists) writes.push(savePlaylist(playlist));
+      }
+      if (Array.isArray(backup.favorites)) {
+        const existingFavs = new Set(await getAllFavorites());
+        for (const trackId of backup.favorites) {
+          if (!existingFavs.has(trackId)) {
+            writes.push(toggleFavorite(trackId));
           }
-          if (Array.isArray(backup.playlists)) {
-            for (const playlist of backup.playlists) await savePlaylist(playlist);
-          }
-          if (Array.isArray(backup.favorites)) {
-            for (const trackId of backup.favorites) await toggleFavorite(trackId);
-          }
-          triggerRefresh();
-        } catch (err) {
-          console.error('Restore parse error:', err);
         }
-      };
-      reader.readAsText(file);
+      }
+      await Promise.all(writes);
+      triggerRefresh();
     } catch (err) {
-      console.error('Restore read error:', err);
+      console.error('Restore error:', err);
+    } finally {
+      input.value = '';
     }
   };
 
@@ -164,88 +259,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (id === 'downloads') return activeView.includes('downloads');
     if (id === 'settings') return activeView.includes('settings');
     if (id === 'batch-download') return activeView.includes('batch-download');
+    if (id === 'insights') return activeView.includes('insights');
     if (id === 'capsule') return activeView.includes('capsule');
     return activeView === id;
   };
 
-  const mainNav = [
-    { id: 'home', icon: Home, label: 'Home' },
-    { id: 'library', icon: FolderHeart, label: 'Library' },
-    { id: 'artists', icon: User, label: 'Artists' },
-    { id: 'favorites', icon: Heart, label: 'Favorites' },
-    { id: 'history', icon: Clock, label: 'History' },
-  ];
+  const mainNav = MAIN_NAV;
+  const toolsNav = TOOLS_NAV;
 
-  const toolsNav = [
-    { id: 'capsule', icon: Sparkles, label: 'Time Capsule' },
-    { id: 'downloads', icon: Download, label: 'Downloads' },
-    { id: 'batch-download', icon: Package, label: 'Batch Packager' },
-    { id: 'settings', icon: Settings, label: 'Settings' },
-  ];
+  const handleNavSelect = React.useCallback(
+    (id: string) => {
+      setActiveView(id);
+      setSelectedPlaylistId(null);
+    },
+    [setActiveView, setSelectedPlaylistId]
+  );
 
-  const NavButton: React.FC<{ id: string; icon: any; label: string }> = ({ id, icon: Icon, label }) => {
-    const active = isViewActive(id) && !selectedPlaylistId;
-    
-    const buttonContent = (
-      <button
-        onClick={() => { setActiveView(id); setSelectedPlaylistId(null); }}
-        aria-label={`Navigate to ${label}`}
-        className={`w-full flex items-center ${sidebarCollapsed ? 'justify-center py-2.5 px-0' : 'gap-3 px-3 py-2.5'} rounded-xl text-[13px] font-medium transition-all duration-200 relative group active:scale-[0.98] ${
-          active
-            ? 'text-white font-semibold'
-            : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-        }`}
-        style={active ? {
-          background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%)',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          boxShadow: '0 4px 16px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
-        } : {
-          border: '1px solid transparent',
-        }}
-      >
-        <Icon
-          className={`w-[18px] h-[18px] shrink-0 transition-all duration-300 ${
-            active 
-              ? 'text-primary opacity-100 scale-105' 
-              : 'text-slate-400 group-hover:text-white opacity-75 group-hover:opacity-100 group-hover:scale-105'
-          }`}
-          style={active ? {
-            filter: 'drop-shadow(0 0 8px rgba(var(--primary-rgb), 0.5))',
-          } : undefined}
-        />
-        {!sidebarCollapsed && <span className="transition-colors tracking-wide">{label}</span>}
-        {active && (
-          <motion.div
-            layoutId="sidebar-indicator"
-            className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-primary"
-            style={{
-              height: 20,
-              boxShadow: '0 0 12px rgba(var(--primary-rgb), 0.8), 0 0 20px rgba(var(--primary-rgb), 0.4)',
-            }}
-            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-          />
-        )}
-      </button>
-    );
-
-    if (sidebarCollapsed) {
-      return (
-        <Tooltip title={label} placement="right" arrow>
-          {buttonContent}
-        </Tooltip>
-      );
-    }
-
-    return buttonContent;
-  };
+  const NavButton: React.FC<{ id: string; icon: any; label: string }> = ({ id, icon, label }) => (
+    <SidebarNavButton
+      id={id}
+      icon={icon}
+      label={label}
+      active={isViewActive(id) && !selectedPlaylistId}
+      sidebarCollapsed={sidebarCollapsed}
+      onSelect={handleNavSelect}
+    />
+  );
 
   return (
     <aside
-      className={`h-full flex flex-col justify-between py-5 text-white shrink-0 z-10 transition-all duration-300 ${sidebarCollapsed ? 'w-[72px] px-2.5' : 'w-[252px] px-3.5'}`}
+      className={`h-full flex flex-col justify-between py-5 text-[var(--text-primary)] shrink-0 z-10 ${sidebarCollapsed ? 'w-[72px] px-2.5' : 'w-[252px] px-3.5'}`}
       style={{
-        background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.95) 0%, rgba(10, 11, 15, 0.98) 100%)',
-        borderRight: '1px solid rgba(255, 255, 255, 0.06)',
-        boxShadow: 'inset -1px 0 0 0 rgba(255,255,255,0.03)',
+        background: 'var(--bg-secondary)',
+        borderRight: '1px solid var(--border-primary)',
       }}
     >
       <div className="flex flex-col gap-1 overflow-y-auto flex-1" style={{ scrollbarWidth: 'none' }}>

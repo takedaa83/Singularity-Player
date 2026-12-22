@@ -119,6 +119,179 @@ const parseLrc = (lrc: string): LrcLine[] => {
   return parsed;
 };
 
+interface MobileLyricsViewProps {
+  currentTrack: NonNullable<ReturnType<typeof usePlayerStore.getState>['currentTrack']>;
+  seek: (time: number) => void;
+}
+
+const MobileLyricsView: React.FC<MobileLyricsViewProps> = ({ currentTrack, seek }) => {
+  const [lyrics, setLyrics] = useState<LrcLine[]>([]);
+  const [plainLyrics, setPlainLyrics] = useState<string>('');
+  const [loadingLyrics, setLoadingLyrics] = useState(false);
+  const lyricsContainerRef = useRef<HTMLDivElement>(null);
+  const lastFetchedIdRef = useRef<string | null>(null);
+  const { currentTime } = usePlaybackTime();
+
+  useEffect(() => {
+    if (lastFetchedIdRef.current === currentTrack.id) return;
+
+    const controller = new AbortController();
+    lastFetchedIdRef.current = currentTrack.id;
+
+    const manualLyrics = (currentTrack as any).lyrics;
+    if (manualLyrics) {
+      const parsed = parseLrc(manualLyrics);
+      if (parsed.length > 0) {
+        setLyrics(parsed);
+        setPlainLyrics('');
+      } else {
+        setLyrics([]);
+        setPlainLyrics(manualLyrics.replace(/\[\d+:\d+\.\d+\]/g, ''));
+      }
+      setLoadingLyrics(false);
+      return;
+    }
+
+    const fetchLyrics = async () => {
+      setLoadingLyrics(true);
+      setLyrics([]);
+      setPlainLyrics('');
+      try {
+        const params = new URLSearchParams({
+          track: currentTrack.title,
+          artist: currentTrack.artist,
+        });
+        if (currentTrack.album && currentTrack.album !== 'Single' && currentTrack.album !== 'YouTube') {
+          params.set('album', currentTrack.album);
+        }
+        if (currentTrack.duration > 0) {
+          params.set('duration', currentTrack.duration.toString());
+        }
+        const res = await fetch(`${api.baseUrl}/api/lyrics?${params.toString()}`, { signal: controller.signal });
+        if (!res.ok) {
+          lastFetchedIdRef.current = null;
+          return;
+        }
+        const data = await res.json();
+        if (controller.signal.aborted) return;
+        const rawSynced = data.syncedLyrics;
+        const rawPlain = data.plainLyrics;
+
+        if (rawSynced) {
+          const parsed = parseLrc(rawSynced);
+          if (parsed.length > 0) setLyrics(parsed);
+          else setPlainLyrics(rawSynced.replace(/\[\d+:\d+\.\d+\]/g, ''));
+        } else if (rawPlain) {
+          const parsed = parseLrc(rawPlain);
+          if (parsed.length > 0) setLyrics(parsed);
+          else setPlainLyrics(rawPlain);
+        }
+      } catch (e: any) {
+        if (e?.name === 'AbortError') return;
+        lastFetchedIdRef.current = null;
+        console.error('Failed to fetch lyrics', e);
+      } finally {
+        if (!controller.signal.aborted) setLoadingLyrics(false);
+      }
+    };
+
+    fetchLyrics();
+    return () => controller.abort();
+  }, [currentTrack.id, currentTrack.title, currentTrack.artist, currentTrack.album, currentTrack.duration]);
+
+  const activeLineIndex = useMemo(() => {
+    if (lyrics.length === 0) return -1;
+    for (let i = lyrics.length - 1; i >= 0; i--) {
+      if (currentTime >= lyrics[i].time) return i;
+    }
+    return -1;
+  }, [currentTime, lyrics]);
+
+  useEffect(() => {
+    if (activeLineIndex !== -1 && lyricsContainerRef.current) {
+      const activeEl = lyricsContainerRef.current.children[activeLineIndex + 1] as HTMLElement;
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [activeLineIndex]);
+
+  if (loadingLyrics) {
+    return (
+      <div className="flex-1 flex items-center justify-center flex-col gap-3 text-white/50">
+        <Loader2 className="w-8 h-8 animate-spin" />
+        <span className="text-xs font-semibold tracking-wider uppercase">Loading lyrics...</span>
+      </div>
+    );
+  }
+
+  if (lyrics.length > 0) {
+    return (
+      <div className="flex-1 overflow-y-auto no-scrollbar scroll-smooth relative px-2 fade-y-edges" ref={lyricsContainerRef}>
+        <div className="h-[20vh]" />
+        {lyrics.map((line, i) => {
+          const isActive = i === activeLineIndex;
+          return (
+            <div
+              key={i}
+              onClick={() => seek(line.time)}
+              className={`py-2 cursor-pointer transition-all duration-300 transform-gpu leading-snug tracking-tight ${
+                isActive
+                  ? 'text-white font-bold scale-105'
+                  : 'text-white/40 font-medium hover:text-white/70'
+              }`}
+              style={{
+                fontSize: isActive ? '1.55rem' : '1.3rem',
+                transformOrigin: 'left center',
+                contentVisibility: 'auto',
+                containIntrinsicSize: '0 44px',
+              }}
+            >
+              {line.words && line.words.length > 0 ? (
+                <span className="flex flex-wrap gap-1.5">
+                  {line.words.map((w, wIdx) => {
+                    const isWordActive = isActive && currentTime >= w.time;
+                    return (
+                      <span
+                        key={wIdx}
+                        className={`transition-colors transition-transform duration-150 inline-block ${
+                          isWordActive
+                            ? 'text-white font-extrabold scale-[1.04]'
+                            : 'text-white/40 font-medium'
+                        }`}
+                      >
+                        {w.word}
+                      </span>
+                    );
+                  })}
+                </span>
+              ) : (
+                line.text || "♪"
+              )}
+            </div>
+          );
+        })}
+        <div className="h-[40vh]" />
+      </div>
+    );
+  }
+
+  if (plainLyrics) {
+    return (
+      <div className="flex-1 overflow-y-auto no-scrollbar px-4 py-8 text-white/80 text-[1.1rem] leading-relaxed whitespace-pre-wrap font-medium fade-y-edges">
+        {plainLyrics}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center text-white/50 gap-4">
+      <Mic2 className="w-12 h-12 opacity-50" />
+      <p className="text-sm font-medium">No lyrics available</p>
+    </div>
+  );
+};
+
 export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
   isOpen,
   onClose,
@@ -147,15 +320,6 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
 
   const [showSpeedMenu, setShowSpeedMenu] = useState(false);
   const [viewMode, setViewMode] = useState<'artwork' | 'lyrics'>('artwork');
-  
-  // Lyrics State
-  const [lyrics, setLyrics] = useState<LrcLine[]>([]);
-  const [plainLyrics, setPlainLyrics] = useState<string>('');
-  const [loadingLyrics, setLoadingLyrics] = useState(false);
-  const lyricsContainerRef = useRef<HTMLDivElement>(null);
-  const lastFetchedIdRef = useRef<string | null>(null);
-
-  const { currentTime } = usePlaybackTime();
 
   // Reset view when closed
   useEffect(() => {
@@ -164,78 +328,10 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
     }
   }, [isOpen]);
 
-  // Fetch Lyrics
-  useEffect(() => {
-    if (viewMode === 'lyrics' && currentTrack && lastFetchedIdRef.current !== currentTrack.id) {
-      const fetchLyrics = async () => {
-        setLoadingLyrics(true);
-        setLyrics([]);
-        setPlainLyrics('');
-        lastFetchedIdRef.current = currentTrack.id;
-        
-        try {
-          const params = new URLSearchParams({
-            track: currentTrack.title,
-            artist: currentTrack.artist,
-          });
-          if (currentTrack.album && currentTrack.album !== 'Single' && currentTrack.album !== 'YouTube') {
-            params.set('album', currentTrack.album);
-          }
-          if (currentTrack.duration > 0) {
-            params.set('duration', currentTrack.duration.toString());
-          }
-          const res = await fetch(`${api.baseUrl}/api/lyrics?${params.toString()}`);
-          if (res.ok) {
-            const data = await res.json();
-            const rawSynced = data.syncedLyrics;
-            const rawPlain = data.plainLyrics;
-
-            if (rawSynced) {
-              const parsed = parseLrc(rawSynced);
-              if (parsed.length > 0) setLyrics(parsed);
-              else setPlainLyrics(rawSynced.replace(/\[\d+:\d+\.\d+\]/g, ''));
-            } else if (rawPlain) {
-              const parsed = parseLrc(rawPlain);
-              if (parsed.length > 0) setLyrics(parsed);
-              else setPlainLyrics(rawPlain);
-            }
-          }
-        } catch (e) {
-          console.error("Failed to fetch lyrics", e);
-        }
-        setLoadingLyrics(false);
-      };
-      
-      const manualLyrics = (currentTrack as any).lyrics;
-      if (manualLyrics) {
-        lastFetchedIdRef.current = currentTrack.id;
-        const parsed = parseLrc(manualLyrics);
-        if (parsed.length > 0) setLyrics(parsed);
-        else setPlainLyrics(manualLyrics.replace(/\[\d+:\d+\.\d+\]/g, ''));
-      } else {
-        fetchLyrics();
-      }
-    }
-  }, [viewMode, currentTrack]);
-
-  // Active Line sync
-  const activeLineIndex = useMemo(() => {
-    if (lyrics.length === 0) return -1;
-    for (let i = lyrics.length - 1; i >= 0; i--) {
-      if (currentTime >= lyrics[i].time) return i;
-    }
-    return -1;
-  }, [currentTime, lyrics]);
-
-  // Auto scroll lyrics
-  useEffect(() => {
-    if (viewMode === 'lyrics' && activeLineIndex !== -1 && lyricsContainerRef.current) {
-      const activeEl = lyricsContainerRef.current.children[activeLineIndex + 1] as HTMLElement; // +1 due to top spacer
-      if (activeEl) {
-         activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    }
-  }, [activeLineIndex, viewMode]);
+  const resolvedCoverUrl = useMemo(
+    () => api.coverUrl(currentTrack?.coverArtUrl, currentTrack?.videoId),
+    [currentTrack?.coverArtUrl, currentTrack?.videoId]
+  );
 
   if (!isOpen || !currentTrack) return null;
 
@@ -257,12 +353,11 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
   };
 
   return (
-    <AnimatePresence>
       <motion.div
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
         exit={{ y: '100%' }}
-        transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+        transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
         drag="y"
         dragConstraints={{ top: 0, bottom: 0 }}
         dragElastic={{ top: 0, bottom: 0.6 }}
@@ -273,15 +368,13 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
         }}
         className="fixed inset-0 z-50 flex flex-col bg-neutral-950 text-white overflow-hidden"
       >
-        {/* Apple Music Style blurred dynamic art background */}
+        {/* Apple Music Style blurred dynamic art background (single GPU blur pass) */}
         <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
           <div
-            className={`absolute inset-0 bg-cover bg-center transition-all duration-1000 ease-out animate-rotate-ambient ${viewMode === 'lyrics' ? 'opacity-80 saturate-[1.5] scale-[1.1]' : 'opacity-60 saturate-200'} blur-[100px]`}
+            className={`absolute inset-0 bg-cover bg-center transition-opacity duration-700 ease-out animate-rotate-ambient ${viewMode === 'lyrics' ? 'opacity-80 saturate-[1.4] scale-[1.1]' : 'opacity-60 saturate-150'}`}
             style={{
-              backgroundImage: api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId) 
-                ? `url(${api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId)})` 
-                : 'none',
-              filter: `blur(${viewMode === 'lyrics' ? '80px' : '100px'}) brightness(${viewMode === 'lyrics' ? '0.35' : '0.2'})`,
+              backgroundImage: resolvedCoverUrl ? `url(${resolvedCoverUrl})` : 'none',
+              filter: `blur(${viewMode === 'lyrics' ? '64px' : '80px'}) brightness(${viewMode === 'lyrics' ? '0.35' : '0.2'})`,
             }}
           />
           {/* Subtle dark gradient overlay to guarantee text legibility */}
@@ -303,8 +396,8 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
             
             {viewMode === 'lyrics' ? (
                <motion.div initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} className="flex flex-1 items-center gap-3 overflow-hidden px-2 py-1">
-                 {api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId) ? (
-                    <img src={api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId)!} alt={currentTrack.title} className="w-10 h-10 rounded-md object-cover shadow-lg" />
+                 {resolvedCoverUrl ? (
+                    <img src={resolvedCoverUrl} alt={currentTrack.title} decoding="async" className="w-10 h-10 rounded-md object-cover shadow-lg" />
                  ) : (
                     <div className="w-10 h-10 rounded-md bg-white/10 flex items-center justify-center"><Music className="w-4 h-4 text-white/50" /></div>
                  )}
@@ -375,10 +468,11 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
                       transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
                      className="w-full max-w-[320px] max-h-[320px] aspect-square rounded-2xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)] bg-neutral-900 border border-white/10 relative"
                    >
-                     {api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId) ? (
+                     {resolvedCoverUrl ? (
                        <img
-                         src={api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId)!}
+                         src={resolvedCoverUrl}
                          alt={currentTrack.title}
+                         decoding="async"
                          className="w-full h-full object-cover"
                          onError={(e) => {
                            const target = e.currentTarget;
@@ -403,68 +497,7 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
                     transition={{ duration: 0.3, ease: 'easeOut' }}
                     className="flex-1 flex flex-col overflow-hidden relative w-full h-full -mx-2 px-2"
                  >
-                    {loadingLyrics ? (
-                       <div className="flex-1 flex items-center justify-center flex-col gap-3 text-white/50">
-                          <Loader2 className="w-8 h-8 animate-spin" />
-                          <span className="text-xs font-semibold tracking-wider uppercase">Loading lyrics...</span>
-                       </div>
-                    ) : lyrics.length > 0 ? (
-                       <div className="flex-1 overflow-y-auto no-scrollbar scroll-smooth relative px-2 fade-y-edges" ref={lyricsContainerRef}>
-                          <div className="h-[20vh]" />
-                          {lyrics.map((line, i) => {
-                             const isActive = i === activeLineIndex;
-                             const isPast = i < activeLineIndex;
-                             return (
-                               <div 
-                                 key={i} 
-                                 onClick={() => seek(line.time)} 
-                                 className={`py-2 cursor-pointer transition-all duration-300 transform-gpu leading-snug tracking-tight ${
-                                   isActive 
-                                    ? 'text-white font-bold scale-105' 
-                                    : 'text-white/40 font-medium hover:text-white/70'
-                                 }`} 
-                                 style={{ 
-                                   filter: isActive ? 'blur(0)' : isPast ? 'blur(0.5px)' : 'blur(0px)', 
-                                   fontSize: isActive ? '1.55rem' : '1.3rem',
-                                   transformOrigin: 'left center'
-                                 }}
-                               >
-                                 {line.words && line.words.length > 0 ? (
-                                    <span className="flex flex-wrap gap-1.5">
-                                      {line.words.map((w, wIdx) => {
-                                        const isWordActive = isActive && currentTime >= w.time;
-                                        return (
-                                          <span
-                                            key={wIdx}
-                                            className={`transition-all duration-200 inline-block ${
-                                              isWordActive 
-                                                ? 'text-white font-extrabold drop-shadow-[0_0_12px_rgba(255,255,255,0.9)] scale-[1.05]' 
-                                                : 'text-white/40 font-medium'
-                                            }`}
-                                          >
-                                            {w.word}
-                                          </span>
-                                        );
-                                      })}
-                                    </span>
-                                  ) : (
-                                    line.text || "♪"
-                                  )}
-                               </div>
-                             )
-                          })}
-                          <div className="h-[40vh]" />
-                       </div>
-                    ) : plainLyrics ? (
-                       <div className="flex-1 overflow-y-auto no-scrollbar px-4 py-8 text-white/80 text-[1.1rem] leading-relaxed whitespace-pre-wrap font-medium fade-y-edges">
-                          {plainLyrics}
-                       </div>
-                    ) : (
-                       <div className="flex-1 flex flex-col items-center justify-center text-white/50 gap-4">
-                          <Mic2 className="w-12 h-12 opacity-50" />
-                          <p className="text-sm font-medium">No lyrics available</p>
-                       </div>
-                    )}
+                    <MobileLyricsView currentTrack={currentTrack} seek={seek} />
                  </motion.div>
                )}
              </AnimatePresence>
@@ -627,7 +660,6 @@ export const MobileFullscreenPlayer: React.FC<MobileFullscreenPlayerProps> = ({
           </div>
         </div>
       </motion.div>
-    </AnimatePresence>
   );
 };
 export default MobileFullscreenPlayer;

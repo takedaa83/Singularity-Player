@@ -12,18 +12,33 @@ interface ListenTogetherModalProps {
 
 export const ListenTogetherModal: React.FC<ListenTogetherModalProps> = ({ isOpen, onClose }) => {
   const { toast } = useToast();
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const currentTrackTitle = usePlayerStore((s) => s.currentTrack?.title);
+  const currentTrackArtist = usePlayerStore((s) => s.currentTrack?.artist);
   const [activeRoom, setActiveRoom] = useState<string | null>(listenTogetherService.getActiveRoomId());
   const [isHost, setIsHost] = useState(listenTogetherService.getIsHost());
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [userName, setUserName] = useState(listenTogetherService.getClientName());
   const [copied, setCopied] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setActiveRoom(listenTogetherService.getActiveRoomId());
     setIsHost(listenTogetherService.getIsHost());
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
 
   const handleCreateRoom = async () => {
     setIsLoading(true);
@@ -61,17 +76,23 @@ export const ListenTogetherModal: React.FC<ListenTogetherModalProps> = ({ isOpen
 
   const handleCopyCode = () => {
     if (!activeRoom) return;
-    navigator.clipboard.writeText(activeRoom);
-    setCopied(true);
-    toast(`Room code ${activeRoom} copied!`, 'info');
-    setTimeout(() => setCopied(false), 2000);
+    navigator.clipboard?.writeText(activeRoom).then(() => {
+      setCopied(true);
+      toast(`Room code ${activeRoom} copied!`, 'info');
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    }).catch(() => {
+      toast('Could not copy room code', 'error');
+    });
   };
-
-  if (!isOpen) return null;
 
   return (
     <AnimatePresence>
+      {isOpen && (
       <div 
+        role="dialog"
+        aria-modal="true"
+        aria-label="Listen Together"
         className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
         onClick={onClose}
       >
@@ -147,12 +168,12 @@ export const ListenTogetherModal: React.FC<ListenTogetherModalProps> = ({ isOpen
                   </button>
                 </div>
 
-                {currentTrack && (
+                {currentTrackTitle && (
                   <div className="flex items-center gap-3 pt-1">
                     <Headphones className="w-4 h-4 text-primary shrink-0" />
                     <div className="flex flex-col min-w-0">
-                      <span className="text-xs font-semibold truncate text-white">{currentTrack.title}</span>
-                      <span className="text-[10px] text-neutral-400 truncate">{currentTrack.artist}</span>
+                      <span className="text-xs font-semibold truncate text-white">{currentTrackTitle}</span>
+                      <span className="text-[10px] text-neutral-400 truncate">{currentTrackArtist}</span>
                     </div>
                   </div>
                 )}
@@ -197,6 +218,7 @@ export const ListenTogetherModal: React.FC<ListenTogetherModalProps> = ({ isOpen
           </div>
         </motion.div>
       </div>
+      )}
     </AnimatePresence>
   );
 };

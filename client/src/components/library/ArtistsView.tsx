@@ -1,10 +1,14 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Search, Music, Sparkles, Play, ChevronRight } from 'lucide-react';
+import { User, Search, Sparkles, Play, ChevronRight } from 'lucide-react';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { usePlayerStore } from '../../stores/playerStore';
-import { Track } from '../../types';
 import { useGsapFadeIn } from '../../hooks/useGsap';
+import {
+  WikipediaSummary,
+  fetchWikipediaSummary,
+  getCachedWikipediaSummary,
+} from '../../utils/wikipedia';
 
 interface ArtistsViewProps {
   refreshTrigger?: number;
@@ -18,17 +22,6 @@ interface ArtistStats {
   isFavorite: boolean;
   lastPlayed: number;
 }
-
-interface WikipediaSummary {
-  extract?: string;
-  originalimage?: { source: string };
-  thumbnail?: { source: string };
-  description?: string;
-}
-
-// Memory cache for Wikipedia artist images to prevent double fetches
-const artistImageCache = new Map<string, string | null>();
-const artistBioCache = new Map<string, WikipediaSummary | null>();
 
 // Generate HSL colors dynamically based on string hashing
 const getGlowColor = (name: string) => {
@@ -62,42 +55,29 @@ const SpotlightBanner: React.FC<SpotlightBannerProps> = ({ artist, onPlay }) => 
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const cached = getCachedWikipediaSummary(artist.name);
+    if (cached !== undefined) {
+      setWikiData(cached);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
     let active = true;
-    const fetchWiki = async () => {
-      if (artistBioCache.has(artist.name)) {
-        setWikiData(artistBioCache.get(artist.name) || null);
-        setLoading(false);
-        return;
-      }
+    setLoading(true);
 
-      setLoading(true);
-      try {
-        const res = await fetch(
-          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(artist.name)}`
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (active) {
-            setWikiData(data);
-            artistBioCache.set(artist.name, data);
-            if (data.originalimage?.source || data.thumbnail?.source) {
-              artistImageCache.set(artist.name, data.originalimage?.source || data.thumbnail?.source);
-            }
-          }
-        } else {
-          if (active) artistBioCache.set(artist.name, null);
-        }
-      } catch (err) {
-        console.error('Failed to fetch spotlight Wikipedia summary:', err);
-        if (active) artistBioCache.set(artist.name, null);
-      } finally {
+    fetchWikipediaSummary(artist.name, controller.signal)
+      .then((data) => {
+        if (active) setWikiData(data);
+      })
+      .catch(() => {})
+      .finally(() => {
         if (active) setLoading(false);
-      }
-    };
+      });
 
-    fetchWiki();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [artist.name]);
 
@@ -170,10 +150,15 @@ const SpotlightBanner: React.FC<SpotlightBannerProps> = ({ artist, onPlay }) => 
 };
 
 // Sub-component for circular artist card
-const ArtistCard: React.FC<{ artist: ArtistStats }> = ({ artist }) => {
+const ArtistCard: React.FC<{ artist: ArtistStats }> = React.memo(({ artist }) => {
   const navigate = useNavigate();
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [loadingImg, setLoadingImg] = useState(true);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [isVisible, setIsVisible] = useState(false);
+  const [imageUrl, setImageUrl] = useState<string | null>(() => {
+    const cached = getCachedWikipediaSummary(artist.name);
+    return cached ? cached.originalimage?.source || cached.thumbnail?.source || null : null;
+  });
+  const [loadingImg, setLoadingImg] = useState(() => getCachedWikipediaSummary(artist.name) === undefined);
 
   const initials = useMemo(() => {
     const parts = artist.name.split(' ').filter(Boolean);
@@ -183,43 +168,57 @@ const ArtistCard: React.FC<{ artist: ArtistStats }> = ({ artist }) => {
   }, [artist.name]);
 
   useEffect(() => {
-    let active = true;
-    const fetchArtistImage = async () => {
-      // Check memory cache first
-      if (artistImageCache.has(artist.name)) {
-        setImageUrl(artistImageCache.get(artist.name) || null);
-        setLoadingImg(false);
-        return;
-      }
-
-      setLoadingImg(true);
-      try {
-        const res = await fetch(
-          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(artist.name)}`
-        );
-        if (res.ok) {
-          const data = await res.json();
-          const source = data.originalimage?.source || data.thumbnail?.source || null;
-          if (active) {
-            setImageUrl(source);
-            artistImageCache.set(artist.name, source);
-          }
-        } else {
-          if (active) artistImageCache.set(artist.name, null);
+    if (getCachedWikipediaSummary(artist.name) !== undefined) {
+      setIsVisible(true);
+      return;
+    }
+    const el = cardRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          observer.disconnect();
         }
-      } catch (err) {
-        console.error(`Failed to fetch Wikipedia photo for ${artist.name}:`, err);
-        if (active) artistImageCache.set(artist.name, null);
-      } finally {
-        if (active) setLoadingImg(false);
-      }
-    };
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [artist.name]);
 
-    fetchArtistImage();
+  useEffect(() => {
+    if (!isVisible) return;
+    const cached = getCachedWikipediaSummary(artist.name);
+    if (cached !== undefined) {
+      setImageUrl(cached ? cached.originalimage?.source || cached.thumbnail?.source || null : null);
+      setLoadingImg(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    setLoadingImg(true);
+
+    fetchWikipediaSummary(artist.name, controller.signal)
+      .then((data) => {
+        if (active) {
+          setImageUrl(data ? data.originalimage?.source || data.thumbnail?.source || null : null);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingImg(false);
+      });
+
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [artist.name]);
+  }, [artist.name, isVisible]);
 
   const handleCardClick = () => {
     navigate(`/artist/${encodeURIComponent(artist.name)}`);
@@ -227,8 +226,10 @@ const ArtistCard: React.FC<{ artist: ArtistStats }> = ({ artist }) => {
 
   return (
     <div 
+      ref={cardRef}
       onClick={handleCardClick}
-      className="artist-card-item group cursor-pointer flex flex-col items-center text-center p-4 rounded-2xl bg-white/[0.02] border border-white/5 hover:bg-white/5 hover:border-white/10 transition-all duration-300 hover:scale-[1.04] relative overflow-visible"
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 200px' }}
+      className="artist-card-item group cursor-pointer flex flex-col items-center text-center p-4 rounded-2xl bg-white/[0.02] border border-white/5 hover:bg-white/5 hover:border-white/10 transition-colors duration-300 hover:scale-[1.04] relative overflow-visible"
     >
       {/* Circular Image / Placeholder with Back Glow */}
       <div className="relative w-28 h-28 sm:w-32 sm:h-32 mb-4 shrink-0 select-none">
@@ -247,6 +248,7 @@ const ArtistCard: React.FC<{ artist: ArtistStats }> = ({ artist }) => {
               alt={artist.name} 
               className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
               loading="lazy"
+              decoding="async"
             />
           ) : (
             <div 
@@ -275,7 +277,9 @@ const ArtistCard: React.FC<{ artist: ArtistStats }> = ({ artist }) => {
       </span>
     </div>
   );
-};
+});
+
+ArtistCard.displayName = 'ArtistCard';
 
 export const ArtistsView: React.FC<ArtistsViewProps> = ({ refreshTrigger = 0, triggerRefresh }) => {
   const [artists, setArtists] = useState<ArtistStats[]>([]);
@@ -287,6 +291,7 @@ export const ArtistsView: React.FC<ArtistsViewProps> = ({ refreshTrigger = 0, tr
   const setQueue = usePlayerStore(state => state.setQueue);
 
   useEffect(() => {
+    let cancelled = false;
     const loadArtistsData = async () => {
       setLoading(true);
       try {
@@ -295,39 +300,31 @@ export const ArtistsView: React.FC<ArtistsViewProps> = ({ refreshTrigger = 0, tr
           getAllTracks(),
           getAllFavorites()
         ]);
+        if (cancelled) return;
 
+        const favSet = new Set(favIds);
         const artistStatsMap = new Map<string, ArtistStats>();
 
         // 1. Process Library Tracks to initialize track counts
         for (const track of tracks) {
           const name = (track.artist || '').trim();
           if (!name) continue;
-
-          const normalized = name; 
           const lowerName = name.toLowerCase();
 
-          let key = normalized;
-          for (const k of artistStatsMap.keys()) {
-            if (k.toLowerCase() === lowerName) {
-              key = k;
-              break;
-            }
-          }
-
-          let stats = artistStatsMap.get(key);
+          let stats = artistStatsMap.get(lowerName);
           if (!stats) {
             stats = {
-              name: key,
+              name,
               playCount: 0,
               trackCount: 0,
               isFavorite: false,
               lastPlayed: 0
             };
-            artistStatsMap.set(key, stats);
+            artistStatsMap.set(lowerName, stats);
           }
           stats.trackCount++;
           
-          if (favIds.includes(track.id)) {
+          if (favSet.has(track.id)) {
             stats.isFavorite = true;
           }
         }
@@ -340,26 +337,18 @@ export const ArtistsView: React.FC<ArtistsViewProps> = ({ refreshTrigger = 0, tr
 
           const name = (track.artist || '').trim();
           if (!name) continue;
-
           const lowerName = name.toLowerCase();
-          let key = name;
-          for (const k of artistStatsMap.keys()) {
-            if (k.toLowerCase() === lowerName) {
-              key = k;
-              break;
-            }
-          }
 
-          let stats = artistStatsMap.get(key);
+          let stats = artistStatsMap.get(lowerName);
           if (!stats) {
             stats = {
-              name: key,
+              name,
               playCount: 0,
               trackCount: 0, 
               isFavorite: false,
               lastPlayed: 0
             };
-            artistStatsMap.set(key, stats);
+            artistStatsMap.set(lowerName, stats);
           }
           stats.playCount++;
           if (entry.playedAt > stats.lastPlayed) {
@@ -387,12 +376,15 @@ export const ArtistsView: React.FC<ArtistsViewProps> = ({ refreshTrigger = 0, tr
       } catch (err) {
         console.error('[ArtistsView] Failed to compute artist statistics:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     loadArtistsData();
-  }, [refreshTrigger]);
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTrigger, getPlaybackHistory, getAllTracks, getAllFavorites]);
 
   // Apply staggered GSAP animation to artist cards on render
   useGsapFadeIn('.artist-card-item', artists.length, 0.02);

@@ -1,11 +1,15 @@
 import { Router, Request, Response } from 'express';
-import { searchYouTube, getAudioStreamUrl, spawnAudioStream, getVideoInfo, isValidVideoId, getRelatedTracks, YT_DLP_PATH, getCobaltInstances, getYtDlpFormatSelector, extToMime, ytDlpReady } from '../services/youtubeService';
+import { searchYouTube, getAudioStreamUrl, spawnAudioStream, getVideoInfo, isValidVideoId, getRelatedTracks, YT_DLP_PATH, getCobaltInstances, getYtDlpFormatSelector, ytDlpReady } from '../services/youtubeService';
 import { getCookieFilePath, getCookieHeader } from '../services/youtubeAuth';
 import { ytdlpPool } from '../services/processPool';
 import path from 'path';
 import fs from 'fs';
+import * as fsPromises from 'fs/promises';
+import dns from 'dns/promises';
+import net from 'net';
 import { spawn } from 'child_process';
 import { Readable } from 'stream';
+import { fetchWithTimeout } from '../utils/http';
 
 import { getCacheDir } from '../utils/paths';
 
@@ -135,140 +139,183 @@ function looksLikeNonMediaPayload(buffer: Buffer): boolean {
          firstMeaningfulByte === 0x3c /* < */;
 }
 
-function detectMimeTypeFromFile(filePath: string): string {
+async function detectMimeTypeFromFile(filePath: string): Promise<string> {
+  let fh: fsPromises.FileHandle | null = null;
   try {
-    if (fs.existsSync(filePath)) {
-      const buffer = Buffer.alloc(8);
-      const fd = fs.openSync(filePath, 'r');
-      fs.readSync(fd, buffer, 0, 8, 0);
-      fs.closeSync(fd);
-      return sniffAudioMimeType(buffer) || 'audio/mp4';
-    }
+    fh = await fsPromises.open(filePath, 'r');
+    const buffer = Buffer.alloc(12);
+    const { bytesRead } = await fh.read(buffer, 0, 12, 0);
+    return sniffAudioMimeType(buffer.subarray(0, bytesRead)) || 'audio/mp4';
   } catch (e) {
     console.warn('[Cache Manager] Failed to detect mime type from file content:', e);
-  }
-  return 'audio/mp4'; // default fallback
-}
-
-function pruneDiskCache() {
-  try {
-    if (!fs.existsSync(CACHE_DIR)) return;
-    const files = fs.readdirSync(CACHE_DIR);
-    const maxCacheSizeBytes = 1024 * 1024 * 1024 * 2; // 2 GB limit
-    let totalSize = 0;
-    
-    const fileInfos = files
-      .filter(f => f.endsWith('.cache'))
-      .map(f => {
-        const filePath = path.join(CACHE_DIR, f);
-        const stats = fs.statSync(filePath);
-        totalSize += stats.size;
-        return { name: f, path: filePath, size: stats.size, mtime: stats.mtimeMs };
-      });
-
-    if (totalSize > maxCacheSizeBytes) {
-      console.log(`[Cache Manager] Cache size: ${(totalSize / 1024 / 1024).toFixed(2)} MB / 2000 MB — pruning...`);
-      fileInfos.sort((a, b) => a.mtime - b.mtime);
-      let deletedSize = 0;
-      for (const info of fileInfos) {
-        try {
-          fs.unlinkSync(info.path);
-          // Also delete companion .meta.json
-          const metaFile = info.path.replace(/\.cache$/, '.meta.json');
-          if (fs.existsSync(metaFile)) fs.unlinkSync(metaFile);
-          deletedSize += info.size;
-          totalSize -= info.size;
-          console.log(`[Cache Manager] Evicted oldest cached file: ${info.name}`);
-        } catch {}
-        if (totalSize <= maxCacheSizeBytes * 0.7) {
-          break;
-        }
-      }
-      console.log(`[Cache Manager] Eviction completed. Freed ${(deletedSize / 1024 / 1024).toFixed(2)} MB`);
+    return 'audio/mp4';
+  } finally {
+    if (fh) {
+      await fh.close().catch(() => {});
     }
-  } catch (err) {
-    console.error('[Cache Manager] Error cleaning cache:', err);
   }
 }
 
-// Run on startup
-pruneDiskCache();
+const MAX_CACHE_SIZE_BYTES = 1024 * 1024 * 1024 * 2; // 2 GB limit
+const cacheIndex = new Map<string, { size: number; mtime: number }>();
+let cacheTotalSize = 0;
+let cacheIndexReady = false;
+let cacheInitPromise: Promise<void> | null = null;
+
+async function initCacheIndex(): Promise<void> {
+  if (cacheIndexReady) return;
+  if (cacheInitPromise) return cacheInitPromise;
+  cacheInitPromise = (async () => {
+    try {
+      await fsPromises.mkdir(CACHE_DIR, { recursive: true });
+      const files = await fsPromises.readdir(CACHE_DIR);
+      cacheIndex.clear();
+      cacheTotalSize = 0;
+      for (const f of files) {
+        if (!f.endsWith('.cache')) continue;
+        try {
+          const stats = await fsPromises.stat(path.join(CACHE_DIR, f));
+          cacheIndex.set(f, { size: stats.size, mtime: stats.mtimeMs });
+          cacheTotalSize += stats.size;
+        } catch {}
+      }
+      cacheIndexReady = true;
+      await pruneDiskCache();
+    } catch (err) {
+      console.error('[Cache Manager] Error indexing cache:', err);
+    } finally {
+      cacheInitPromise = null;
+    }
+  })();
+  return cacheInitPromise;
+}
+
+function recordCacheFile(fileName: string, size: number): void {
+  const prev = cacheIndex.get(fileName);
+  if (prev) cacheTotalSize -= prev.size;
+  cacheIndex.set(fileName, { size, mtime: Date.now() });
+  cacheTotalSize += size;
+}
+
+async function pruneDiskCache(): Promise<void> {
+  if (cacheTotalSize <= MAX_CACHE_SIZE_BYTES) return;
+  console.log(`[Cache Manager] Cache size: ${(cacheTotalSize / 1024 / 1024).toFixed(2)} MB / 2000 MB — pruning...`);
+  const sorted = Array.from(cacheIndex.entries()).sort((a, b) => a[1].mtime - b[1].mtime);
+  let deletedSize = 0;
+  for (const [name, info] of sorted) {
+    const filePath = path.join(CACHE_DIR, name);
+    const metaFile = filePath.replace(/\.cache$/, '.meta.json');
+    try {
+      await fsPromises.unlink(filePath);
+    } catch {}
+    await fsPromises.unlink(metaFile).catch(() => {});
+    cacheIndex.delete(name);
+    cacheTotalSize = Math.max(0, cacheTotalSize - info.size);
+    deletedSize += info.size;
+    console.log(`[Cache Manager] Evicted oldest cached file: ${name}`);
+    if (cacheTotalSize <= MAX_CACHE_SIZE_BYTES * 0.7) break;
+  }
+  console.log(`[Cache Manager] Eviction completed. Freed ${(deletedSize / 1024 / 1024).toFixed(2)} MB`);
+}
+
+initCacheIndex().catch(() => {});
+
+function extFromMime(contentType?: string | null): string {
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('webm')) return 'webm';
+  if (ct.includes('ogg') || ct.includes('opus')) return 'opus';
+  if (ct.includes('mpeg') || ct.includes('mp3')) return 'mp3';
+  if (ct.includes('flac')) return 'flac';
+  if (ct.includes('wav')) return 'wav';
+  if (ct.includes('aac')) return 'aac';
+  return 'm4a';
+}
 
 function downloadAndCache(videoId: string, quality: string): Promise<string> {
   const cacheKey = `${videoId}-${quality}`;
   const existing = activeCacheDownloads.get(cacheKey);
   if (existing) return existing;
 
-  const tempPath = path.join(CACHE_DIR, `${cacheKey}.tmp`);
-  const finalPath = path.join(CACHE_DIR, `${cacheKey}.cache`);
+  const tempPath = path.join(CACHE_DIR, `${cacheKey}.${process.pid}.${Date.now()}.tmp`);
+  const finalName = `${cacheKey}.cache`;
+  const finalPath = path.join(CACHE_DIR, finalName);
   const metaPath = path.join(CACHE_DIR, `${cacheKey}.meta.json`);
 
-  const promise = new Promise<string>(async (resolve, reject) => {
-    if (fs.existsSync(finalPath)) {
-      resolve(finalPath);
-      return;
-    }
+  const promise = (async (): Promise<string> => {
+    try {
+      await fsPromises.access(finalPath);
+      return finalPath;
+    } catch {}
 
     console.log(`[Cache Manager] Starting background cache download for ${videoId} (quality: ${quality})...`);
     try {
       const selectedQuality = quality as 'high' | 'medium' | 'low';
       const streamInfo = await getAudioStreamUrl(videoId, selectedQuality);
-      if (streamInfo && streamInfo.url) {
-        console.log(`[Cache Manager] Fetching stream from ${streamInfo.url} for caching...`);
-        const response = await fetch(streamInfo.url);
-        if (!response.ok) {
-          throw new Error(`Failed to fetch stream: ${response.status} ${response.statusText}`);
-        }
-        if (!response.body) {
-          throw new Error('Response body is empty');
-        }
-
-        const fileStream = fs.createWriteStream(tempPath);
-        const nodeStream = Readable.fromWeb(response.body as any);
-
-        await new Promise<void>((resolveWrite, rejectWrite) => {
-          nodeStream.pipe(fileStream);
-          fileStream.on('finish', resolveWrite);
-          fileStream.on('error', rejectWrite);
-          nodeStream.on('error', rejectWrite);
-        });
-
-        if (fs.existsSync(tempPath)) {
-          fs.renameSync(tempPath, finalPath);
-          // Write companion metadata file
-          try {
-            const detectedMime = detectMimeTypeFromFile(finalPath);
-            fs.writeFileSync(metaPath, JSON.stringify({
-              contentType: detectedMime,
-              title: streamInfo.title,
-              artist: streamInfo.artist,
-              duration: streamInfo.duration,
-            }));
-          } catch (metaErr) {
-            console.warn(`[Cache Manager] Failed to write meta for ${videoId}:`, metaErr);
-          }
-          console.log(`[Cache Manager] Cached track ${videoId} (${quality}) successfully.`);
-          pruneDiskCache(); // Prune after successful write
-          resolve(finalPath);
-        } else {
-          throw new Error('Temp file not found after download');
-        }
-      } else {
+      if (!streamInfo || !streamInfo.url) {
         throw new Error('Could not get audio stream URL for caching');
       }
+
+      const response = await fetchWithTimeout(streamInfo.url, {}, 60000);
+      if (!response.ok || !response.body) {
+        response.body?.cancel().catch(() => {});
+        throw new Error(`Failed to fetch stream: ${response.status} ${response.statusText}`);
+      }
+
+      const { prefix, stream: nodeStream } = await peekWebStream(response.body as any, 12);
+      if (prefix.length === 0 || looksLikeNonMediaPayload(prefix)) {
+        nodeStream.destroy();
+        throw new Error('Upstream returned non-media payload for cache');
+      }
+
+      const fileStream = fs.createWriteStream(tempPath);
+      await new Promise<void>((resolveWrite, rejectWrite) => {
+        nodeStream.pipe(fileStream);
+        fileStream.on('finish', resolveWrite);
+        fileStream.on('error', rejectWrite);
+        nodeStream.on('error', rejectWrite);
+      });
+
+      const stats = await fsPromises.stat(tempPath);
+      if (stats.size <= 0) {
+        await fsPromises.unlink(tempPath).catch(() => {});
+        throw new Error('Empty cached file');
+      }
+
+      const detectedMime = sniffAudioMimeType(prefix) || (await detectMimeTypeFromFile(tempPath));
+      await fsPromises.rename(tempPath, finalPath);
+      recordCacheFile(finalName, stats.size);
+      await fsPromises.writeFile(
+        metaPath,
+        JSON.stringify({
+          contentType: detectedMime,
+          title: streamInfo.title,
+          artist: streamInfo.artist,
+          duration: streamInfo.duration,
+          codec: streamInfo.codec,
+          bitrateKbps: streamInfo.bitrateKbps,
+          sampleRate: streamInfo.sampleRate,
+          itag: streamInfo.itag,
+        })
+      ).catch(() => {});
+      console.log(`[Cache Manager] Cached track ${videoId} (${quality}) successfully.`);
+      await pruneDiskCache();
+      return finalPath;
     } catch (err: any) {
+      await fsPromises.unlink(tempPath).catch(() => {});
       console.error(`[Cache Manager] Cache download failed for ${videoId}, falling back to yt-dlp:`, err?.message || err);
 
+      let poolHandle: Awaited<ReturnType<typeof ytdlpPool.acquire>> | null = null;
       try {
+        poolHandle = await ytdlpPool.acquire({ timeoutMs: 60000 });
+        await ytDlpReady;
+
         const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
         const formatSelector = getYtDlpFormatSelector(quality as 'high' | 'medium' | 'low');
-
         const args = [
           '--no-warnings',
           '--no-playlist',
           '-f', formatSelector,
           '--no-check-formats',
-          '--no-check-certificate',
         ];
         const cookieFilePath = getCookieFilePath();
         if (cookieFilePath) {
@@ -276,52 +323,57 @@ function downloadAndCache(videoId: string, quality: string): Promise<string> {
         }
         args.push('-o', tempPath, ytUrl);
 
-        await ytDlpReady;
         const child = spawn(YT_DLP_PATH, args, {
-          stdio: ['ignore', 'ignore', 'pipe']
+          stdio: ['ignore', 'ignore', 'pipe'],
         });
+        poolHandle.registerProcess(child);
 
-        child.on('error', (err: any) => {
-          console.warn(`[Cache Manager] yt-dlp spawn error: ${err.message}. If running on Termux, install with: pkg install yt-dlp`);
-          if (fs.existsSync(tempPath)) {
-            try { fs.unlinkSync(tempPath); } catch {}
-          }
-          reject(err);
-        });
+        const timeout = setTimeout(() => {
+          if (child.exitCode === null) child.kill('SIGKILL');
+        }, 120000);
+        timeout.unref?.();
 
+        let stderrBuf = '';
         child.stderr?.on('data', (data) => {
-          const msg = data.toString().trim();
-          if (msg) console.log(`[Cache yt-dlp stderr] ${msg}`);
-        });
-
-        child.on('exit', (code) => {
-          if (code === 0 && fs.existsSync(tempPath)) {
-            try {
-              fs.renameSync(tempPath, finalPath);
-              const detectedMime = detectMimeTypeFromFile(finalPath);
-              try {
-                fs.writeFileSync(metaPath, JSON.stringify({ contentType: detectedMime }));
-              } catch {}
-              console.log(`[Cache Manager] Cached track ${videoId} (${quality}) successfully via yt-dlp fallback.`);
-              pruneDiskCache(); // Prune after successful write
-              resolve(finalPath);
-            } catch (renameErr) {
-              console.error(`[Cache Manager] Rename failed for ${videoId}:`, renameErr);
-              reject(renameErr);
-            }
-          } else {
-            console.error(`[Cache Manager] yt-dlp fallback failed with code ${code} for ${videoId}`);
-            if (fs.existsSync(tempPath)) {
-              try { fs.unlinkSync(tempPath); } catch {}
-            }
-            reject(new Error(`yt-dlp failed with code ${code}`));
+          if (stderrBuf.length < 4096) {
+            stderrBuf = (stderrBuf + data.toString()).slice(-4096);
           }
         });
-      } catch (ytDlpErr: any) {
-        reject(ytDlpErr);
+
+        const exitCode = await new Promise<number | null>((resolve, reject) => {
+          child.once('error', (spawnErr) => {
+            clearTimeout(timeout);
+            reject(spawnErr);
+          });
+          child.once('exit', (code) => {
+            clearTimeout(timeout);
+            resolve(code);
+          });
+        });
+
+        if (exitCode !== 0) {
+          throw new Error(`yt-dlp failed with code ${exitCode}: ${stderrBuf.trim().slice(0, 200)}`);
+        }
+
+        const stats = await fsPromises.stat(tempPath);
+        if (stats.size <= 0) {
+          throw new Error('yt-dlp wrote empty cache file');
+        }
+        const detectedMime = await detectMimeTypeFromFile(tempPath);
+        await fsPromises.rename(tempPath, finalPath);
+        recordCacheFile(finalName, stats.size);
+        await fsPromises.writeFile(metaPath, JSON.stringify({ contentType: detectedMime })).catch(() => {});
+        console.log(`[Cache Manager] Cached track ${videoId} (${quality}) successfully via yt-dlp fallback.`);
+        await pruneDiskCache();
+        return finalPath;
+      } catch (ytDlpErr) {
+        await fsPromises.unlink(tempPath).catch(() => {});
+        throw ytDlpErr;
+      } finally {
+        poolHandle?.release();
       }
     }
-  }).finally(() => {
+  })().finally(() => {
     activeCacheDownloads.delete(cacheKey);
   });
 
@@ -355,6 +407,82 @@ router.get('/search', async (req: Request, res: Response) => {
  * wherever the reader left off. Lets us sniff real content before committing to piping it
  * to the client, without buffering the whole response into memory.
  */
+function isPrivateOrLocalIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    return (
+      parts[0] === 0 ||
+      parts[0] === 10 ||
+      parts[0] === 127 ||
+      (parts[0] === 169 && parts[1] === 254) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+      (parts[0] === 192 && parts[1] === 168) ||
+      (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127)
+    );
+  }
+  if (net.isIPv6(ip)) {
+    const normalized = ip.toLowerCase();
+    return (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('fe80:') ||
+      normalized.startsWith('::ffff:127.') ||
+      normalized.startsWith('::ffff:10.') ||
+      normalized.startsWith('::ffff:192.168.') ||
+      normalized.startsWith('::ffff:169.254.')
+    );
+  }
+  return true;
+}
+
+async function isAllowedProxyTarget(rawUrl: string): Promise<URL | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+
+  const host = parsed.hostname.toLowerCase();
+  const isGooglevideo = host.endsWith('.googlevideo.com');
+  let isTrustedRelay = false;
+  if (!isGooglevideo) {
+    try {
+      const relays = getCobaltInstances();
+      isTrustedRelay = relays.some((inst) => {
+        try {
+          return new URL(inst).hostname.toLowerCase() === host;
+        } catch {
+          return false;
+        }
+      });
+    } catch {}
+    if (!isTrustedRelay) {
+      isTrustedRelay =
+        host.includes('piped') ||
+        host.includes('invidious') ||
+        host.includes('cobalt');
+    }
+  }
+  if (!isGooglevideo && !isTrustedRelay) return null;
+
+  try {
+    if (net.isIP(host)) {
+      return isPrivateOrLocalIp(host) ? null : parsed;
+    }
+    const records = await dns.lookup(host, { all: true });
+    if (records.length === 0 || records.some((r) => isPrivateOrLocalIp(r.address))) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return parsed;
+}
+
 function peekWebStream(body: any, peekBytes: number): Promise<{ prefix: Buffer; stream: Readable }> {
   const reader = body.getReader();
   const chunks: Buffer[] = [];
@@ -365,7 +493,7 @@ function peekWebStream(body: any, peekBytes: number): Promise<{ prefix: Buffer; 
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        const chunk = Buffer.from(value);
+        const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         chunks.push(chunk);
         collected += chunk.length;
       }
@@ -374,21 +502,44 @@ function peekWebStream(body: any, peekBytes: number): Promise<{ prefix: Buffer; 
   };
 
   return readPrefix().then((prefix) => {
-    const stream = new Readable({ read() {} });
-    if (prefix.length > 0) stream.push(prefix);
+    let reading = false;
+    let pushedPrefix = prefix.length === 0;
+    let ended = false;
 
-    (async () => {
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) stream.push(Buffer.from(value));
+    const stream = new Readable({
+      async read() {
+        if (!pushedPrefix) {
+          pushedPrefix = true;
+          if (!this.push(prefix)) return;
         }
-        stream.push(null);
-      } catch (err) {
-        stream.destroy(err instanceof Error ? err : new Error(String(err)));
-      }
-    })();
+        if (reading || ended) return;
+        reading = true;
+        try {
+          while (!this.destroyed && !ended) {
+            const { done, value } = await reader.read();
+            if (done) {
+              ended = true;
+              this.push(null);
+              break;
+            }
+            if (value) {
+              const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+              if (!this.push(buf)) break; // respect backpressure
+            }
+          }
+        } catch (err) {
+          ended = true;
+          this.destroy(err instanceof Error ? err : new Error(String(err)));
+        } finally {
+          reading = false;
+        }
+      },
+      destroy(err, callback) {
+        ended = true;
+        reader.cancel().catch(() => {});
+        callback(err);
+      },
+    });
 
     return { prefix, stream };
   });
@@ -407,7 +558,8 @@ async function proxyUrl(
   filesize: number,
   req: Request,
   res: Response,
-  fallback: () => Promise<void>
+  fallback: () => Promise<void>,
+  cacheTarget?: { cacheKey: string; finalName: string; finalPath: string; metaPath: string; title?: string; artist?: string; duration?: number; codec?: string; bitrateKbps?: number; sampleRate?: number; itag?: number; persistCache?: boolean }
 ): Promise<void> {
   const rangeHeader = req.headers.range;
   const fetchHeaders: Record<string, string> = {
@@ -417,9 +569,19 @@ async function proxyUrl(
     fetchHeaders['Range'] = rangeHeader;
   }
 
+  const upstreamAbort = new AbortController();
+  const headerTimeout = setTimeout(() => upstreamAbort.abort(), 15000);
+  const onClientClose = () => {
+    if (!res.writableEnded) {
+      upstreamAbort.abort();
+    }
+  };
+  res.on('close', onClientClose);
+
   try {
     console.log(`[YT Route] Proxy fetching: ${url}`);
-    const response = await fetch(url, { headers: fetchHeaders });
+    const response = await fetch(url, { headers: fetchHeaders, signal: upstreamAbort.signal });
+    clearTimeout(headerTimeout);
 
     if (!response.ok && response.status !== 206) {
       console.warn(`[YT Route] Proxy fetch failed (${response.status}) for ${url}`);
@@ -438,6 +600,7 @@ async function proxyUrl(
         }
         return;
       }
+      response.body?.cancel().catch(() => {});
       await fallback();
       return;
     }
@@ -485,7 +648,13 @@ async function proxyUrl(
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': '*',
       'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Expose-Headers': 'X-Audio-Codec, X-Audio-Bitrate, X-Audio-Sample-Rate, X-Audio-Itag, X-Audio-Cache',
+      'X-Audio-Cache': 'MISS',
     };
+    if (cacheTarget?.codec) headers['X-Audio-Codec'] = cacheTarget.codec;
+    if (cacheTarget?.bitrateKbps) headers['X-Audio-Bitrate'] = String(cacheTarget.bitrateKbps);
+    if (cacheTarget?.sampleRate) headers['X-Audio-Sample-Rate'] = String(cacheTarget.sampleRate);
+    if (cacheTarget?.itag) headers['X-Audio-Itag'] = String(cacheTarget.itag);
 
     const upstreamContentRange = response.headers.get('content-range');
     const upstreamContentLength = response.headers.get('content-length');
@@ -496,13 +665,81 @@ async function proxyUrl(
 
     res.writeHead(response.status === 206 ? 206 : 200, headers);
 
+    // Tee non-ranged 200 responses straight to disk cache to avoid double-fetching upstream
+    let cacheWriteStream: fs.WriteStream | null = null;
+    let cacheTempPath: string | null = null;
+    let bytesWrittenToCache = 0;
+    const expectedLength = upstreamContentLength ? parseInt(upstreamContentLength, 10) : 0;
+    if (cacheTarget?.persistCache && response.status === 200 && !rangeHeader) {
+      cacheTempPath = path.join(CACHE_DIR, `${cacheTarget.cacheKey}.${process.pid}.${Date.now()}.tee.tmp`);
+      cacheWriteStream = fs.createWriteStream(cacheTempPath);
+      cacheWriteStream.on('error', () => {
+        cacheWriteStream?.destroy();
+        cacheWriteStream = null;
+        if (cacheTempPath) fsPromises.unlink(cacheTempPath).catch(() => {});
+      });
+      nodeStream.on('data', (chunk: Buffer) => {
+        if (cacheWriteStream) {
+          bytesWrittenToCache += chunk.length;
+          cacheWriteStream.write(chunk);
+        }
+      });
+      nodeStream.once('end', () => {
+        if (!cacheWriteStream || !cacheTempPath) return;
+        const streamRef = cacheWriteStream;
+        const tmpRef = cacheTempPath;
+        cacheWriteStream = null;
+        streamRef.end(() => {
+          if (bytesWrittenToCache > 0 && (expectedLength === 0 || bytesWrittenToCache === expectedLength)) {
+            fsPromises.rename(tmpRef, cacheTarget.finalPath)
+              .then(async () => {
+                recordCacheFile(cacheTarget.finalName, bytesWrittenToCache);
+                await fsPromises.writeFile(
+                  cacheTarget.metaPath,
+                  JSON.stringify({
+                    contentType: finalContentType,
+                    title: cacheTarget.title,
+                    artist: cacheTarget.artist,
+                    duration: cacheTarget.duration,
+                    codec: cacheTarget.codec,
+                    bitrateKbps: cacheTarget.bitrateKbps,
+                    sampleRate: cacheTarget.sampleRate,
+                    itag: cacheTarget.itag,
+                  })
+                ).catch(() => {});
+                await pruneDiskCache();
+              })
+              .catch(() => {
+                fsPromises.unlink(tmpRef).catch(() => {});
+              });
+          } else {
+            fsPromises.unlink(tmpRef).catch(() => {});
+          }
+        });
+      });
+    }
+
     nodeStream.pipe(res);
-    req.on('close', () => {
-      try { nodeStream.destroy(); } catch {}
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        try { nodeStream.destroy(); } catch {}
+        if (cacheWriteStream) {
+          cacheWriteStream.destroy();
+          cacheWriteStream = null;
+        }
+        if (cacheTempPath) {
+          fsPromises.unlink(cacheTempPath).catch(() => {});
+        }
+      }
     });
   } catch (err: any) {
+    clearTimeout(headerTimeout);
+    if (upstreamAbort.signal.aborted && res.writableEnded) return;
+    if (res.destroyed) return;
     console.warn(`[YT Route] Proxy fetch network error: ${err.message}. Falling back.`);
     await fallback();
+  } finally {
+    clearTimeout(headerTimeout);
   }
 }
 
@@ -511,9 +748,15 @@ async function proxyUrl(
  * Same-origin CORS proxy relay for client-resolved volunteer streams.
  */
 router.get('/proxy', async (req: Request, res: Response) => {
-  const targetUrl = req.query.url as string;
-  if (!targetUrl) {
+  const targetUrl = req.query.url;
+  if (typeof targetUrl !== 'string' || !targetUrl.trim()) {
     res.status(400).json({ error: 'URL parameter is required' });
+    return;
+  }
+
+  const validatedUrl = await isAllowedProxyTarget(targetUrl.trim());
+  if (!validatedUrl) {
+    res.status(403).json({ error: 'Forbidden: proxy target is not an allowed HTTPS media host' });
     return;
   }
 
@@ -525,13 +768,23 @@ router.get('/proxy', async (req: Request, res: Response) => {
     fetchHeaders['Range'] = rangeHeader;
   }
 
+  const upstreamAbort = new AbortController();
+  const headerTimeout = setTimeout(() => upstreamAbort.abort(), 15000);
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      upstreamAbort.abort();
+    }
+  });
+
   try {
-    console.log(`[YT Route] Proxy relaying URL: ${targetUrl}`);
-    const response = await fetch(targetUrl, { headers: fetchHeaders });
+    console.log(`[YT Route] Proxy relaying URL: ${validatedUrl.origin}${validatedUrl.pathname}`);
+    const response = await fetch(validatedUrl.toString(), { headers: fetchHeaders, signal: upstreamAbort.signal });
+    clearTimeout(headerTimeout);
 
     if (!response.ok && response.status !== 206) {
-      console.warn(`[YT Route] Proxy relay failed (${response.status}) for ${targetUrl}`);
-      res.status(response.status).send(await response.text());
+      console.warn(`[YT Route] Proxy relay failed (${response.status}) for ${validatedUrl.origin}`);
+      response.body?.cancel().catch(() => {});
+      res.status(response.status).json({ error: `Upstream returned status ${response.status}` });
       return;
     }
 
@@ -543,7 +796,7 @@ router.get('/proxy', async (req: Request, res: Response) => {
     const { prefix, stream: nodeStream } = await peekWebStream(response.body as any, 12);
 
     if (prefix.length === 0) {
-      console.warn(`[YT Route] Proxy relay got an empty body from ${targetUrl}`);
+      console.warn(`[YT Route] Proxy relay got an empty body from ${validatedUrl.origin}`);
       nodeStream.destroy();
       res.status(502).json({ error: 'Upstream returned an empty response' });
       return;
@@ -551,7 +804,7 @@ router.get('/proxy', async (req: Request, res: Response) => {
 
     if (looksLikeNonMediaPayload(prefix)) {
       const snippet = prefix.toString('utf-8').replace(/[\x00-\x1f]/g, '');
-      console.warn(`[YT Route] Proxy relay got a non-media payload from ${targetUrl}: ${snippet}`);
+      console.warn(`[YT Route] Proxy relay got a non-media payload from ${validatedUrl.origin}: ${snippet}`);
       nodeStream.destroy();
       res.status(502).json({ error: 'Upstream did not return media' });
       return;
@@ -577,11 +830,19 @@ router.get('/proxy', async (req: Request, res: Response) => {
 
     res.writeHead(response.status === 206 ? 206 : 200, headers);
     nodeStream.pipe(res);
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        try { nodeStream.destroy(); } catch {}
+      }
+    });
   } catch (err: any) {
+    clearTimeout(headerTimeout);
     console.error('[YT Route] Proxy relay error:', err?.message || err);
     if (!res.headersSent) {
-      res.status(500).json({ error: 'Relay failed' });
+      res.status(502).json({ error: 'Relay failed' });
     }
+  } finally {
+    clearTimeout(headerTimeout);
   }
 });
 
@@ -602,32 +863,46 @@ router.get('/stream/:videoId', async (req: Request, res: Response) => {
 
   // Quality-aware cache path
   const cacheKey = `${videoId}-${selectedQuality}`;
-  const cacheFilePath = path.join(CACHE_DIR, `${cacheKey}.cache`);
+  const finalName = `${cacheKey}.cache`;
+  const cacheFilePath = path.join(CACHE_DIR, finalName);
   const metaFilePath = path.join(CACHE_DIR, `${cacheKey}.meta.json`);
-  if (fs.existsSync(cacheFilePath)) {
+  try {
+    await fsPromises.access(cacheFilePath);
     console.log(`[YT Route] Serving ${videoId} (${selectedQuality}) from local cache`);
     let cachedContentType = 'audio/mp4';
+    let cachedMeta: any = {};
     try {
-      if (fs.existsSync(metaFilePath)) {
-        const meta = JSON.parse(fs.readFileSync(metaFilePath, 'utf-8'));
-        cachedContentType = meta.contentType || 'audio/mp4';
-      }
+      const metaRaw = await fsPromises.readFile(metaFilePath, 'utf-8');
+      cachedMeta = JSON.parse(metaRaw);
+      cachedContentType = cachedMeta.contentType || 'audio/mp4';
     } catch {}
+    const cacheHeaders: Record<string, string> = {
+      'Content-Type': cachedContentType,
+      'Cache-Control': 'public, max-age=86400',
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'X-Audio-Codec, X-Audio-Bitrate, X-Audio-Sample-Rate, X-Audio-Itag, X-Audio-Cache',
+      'X-Audio-Cache': 'HIT',
+    };
+    if (cachedMeta.codec) cacheHeaders['X-Audio-Codec'] = String(cachedMeta.codec);
+    if (cachedMeta.bitrateKbps) cacheHeaders['X-Audio-Bitrate'] = String(cachedMeta.bitrateKbps);
+    if (cachedMeta.sampleRate) cacheHeaders['X-Audio-Sample-Rate'] = String(cachedMeta.sampleRate);
+    if (cachedMeta.itag) cacheHeaders['X-Audio-Itag'] = String(cachedMeta.itag);
     res.sendFile(cacheFilePath, {
-      headers: {
-        'Content-Type': cachedContentType,
-        'Cache-Control': 'public, max-age=86400',
-        'Accept-Ranges': 'bytes',
-        'Access-Control-Allow-Origin': '*'
+      headers: cacheHeaders
+    }, (sendErr) => {
+      if (sendErr && !res.headersSent) {
+        res.status(404).json({ error: 'Cached file unavailable' });
       }
     });
     return;
-  }
+  } catch {}
 
   const isDiskCacheEnabled = process.env.ENABLE_DISK_CACHE !== 'false';
+  const hasRangeHeader = Boolean(req.headers.range);
 
-  if (isDiskCacheEnabled) {
-    // Run background caching inside queue with capped concurrency
+  if (isDiskCacheEnabled && hasRangeHeader && !activeCacheDownloads.has(cacheKey)) {
+    // Only trigger background cache download for ranged playback; non-ranged responses tee live bytes.
     cacheDownloadQueue.run(() => downloadAndCache(videoId, selectedQuality)).catch((err) => {
       console.error(`[YT Route] Background caching failed for ${videoId}:`, err);
     });
@@ -646,7 +921,21 @@ router.get('/stream/:videoId', async (req: Request, res: Response) => {
     }
     
     if (streamInfo && streamInfo.url) {
-      await proxyUrl(streamInfo.url, streamInfo.contentType, streamInfo.filesize, req, res, handleFailure);
+      const cacheTarget = {
+        cacheKey,
+        finalName,
+        finalPath: cacheFilePath,
+        metaPath: metaFilePath,
+        title: streamInfo.title,
+        artist: streamInfo.artist,
+        duration: streamInfo.duration,
+        codec: streamInfo.codec,
+        bitrateKbps: streamInfo.bitrateKbps,
+        sampleRate: streamInfo.sampleRate,
+        itag: streamInfo.itag,
+        persistCache: isDiskCacheEnabled && !hasRangeHeader,
+      };
+      await proxyUrl(streamInfo.url, streamInfo.contentType, streamInfo.filesize, req, res, handleFailure, cacheTarget);
     } else {
       await handleFailure();
     }
@@ -697,13 +986,11 @@ async function streamViaPipe(videoId: string, res: Response, req: Request, quali
           'Transfer-Encoding': 'chunked',
         });
       }
-      res.write(chunk);
-    });
-
-    stream.on('data', (chunk: Buffer) => {
-      if (headersSent) {
+      if (!res.writableEnded && !res.destroyed) {
         res.write(chunk);
       }
+      // Pipe remaining chunks with native Node backpressure (never double-write chunk #0)
+      stream.pipe(res);
     });
 
     stream.on('end', () => {
@@ -725,8 +1012,11 @@ async function streamViaPipe(videoId: string, res: Response, req: Request, quali
       release();
     });
 
-    req.on('close', () => {
-      child.kill('SIGTERM');
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        stream.unpipe(res);
+        child.kill('SIGTERM');
+      }
       release();
     });
   } catch (error: any) {
@@ -744,14 +1034,8 @@ async function streamViaPipe(videoId: string, res: Response, req: Request, quali
  */
 router.get('/download/:videoId', async (req: Request, res: Response) => {
   const { videoId } = req.params;
-  const downloadName = (req.query.name as string) || videoId;
-
-  if (!videoId || !isValidVideoId(videoId)) {
-    res.status(400).json({ error: 'Invalid video ID' });
-    return;
-  }
-
-  const safeName = downloadName.replace(/[<>:"/\\|?*]/g, '_');
+  const rawName = typeof req.query.name === 'string' && req.query.name.trim() ? req.query.name.trim() : videoId;
+  const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_');
   const isCloudHosting = process.env.RENDER === 'true' || 
                          process.env.FLY_APP_NAME || 
                          process.env.CLOUD_HOSTING === 'true';
@@ -843,7 +1127,7 @@ router.get('/download/:videoId', async (req: Request, res: Response) => {
   try {
     const streamInfo = await getAudioStreamUrl(videoId, 'high');
     if (streamInfo && streamInfo.url) {
-      const ext = streamInfo.contentType.includes('webm') ? 'webm' : 'm4a';
+      const ext = extFromMime(streamInfo.contentType);
       const fileName = `${safeName}.${ext}`;
       
       res.setHeader('Content-Type', streamInfo.contentType);
@@ -853,18 +1137,23 @@ router.get('/download/:videoId', async (req: Request, res: Response) => {
       }
       
       console.log(`[YT Download] Proxy fetching download URL: ${streamInfo.url}`);
-      const response = await fetch(streamInfo.url, {
+      const response = await fetchWithTimeout(streamInfo.url, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         }
-      });
+      }, 60000);
 
       if (!response.ok) {
+        response.body?.cancel().catch(() => {});
         throw new Error(`Failed to fetch download stream: ${response.status}`);
       }
 
       if (response.body) {
-        Readable.fromWeb(response.body as any).pipe(res);
+        const nodeStream = Readable.fromWeb(response.body as any);
+        res.on('close', () => {
+          if (!res.writableEnded) nodeStream.destroy();
+        });
+        nodeStream.pipe(res);
       } else {
         res.end();
       }
@@ -907,9 +1196,14 @@ router.get('/info/:videoId', async (req: Request, res: Response) => {
  * Fetch recommended tracks for a song from YouTube Music.
  */
 router.get('/radio', async (req: Request, res: Response) => {
-  let videoId = req.query.videoId as string;
-  const title = req.query.title as string;
-  const artist = req.query.artist as string;
+  let videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
+  const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+  const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+
+  if (!videoId && !title && !artist) {
+    res.status(400).json({ error: 'videoId or title/artist query parameters are required' });
+    return;
+  }
 
   try {
     if (!videoId && title && artist) {
@@ -974,13 +1268,6 @@ router.post('/prefetch', (req: Request, res: Response) => {
   }
 
   res.json({ status: 'queued', count: capped.length });
-});
-
-/**
- * Diagnostic endpoint to test all InnerTube clients on Render
- */
-router.get('/test-clients', async (req: Request, res: Response) => {
-  res.json({ message: "youtubei.js has been replaced by custom lightweight InnerTube integration" });
 });
 
 /**

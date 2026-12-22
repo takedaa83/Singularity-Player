@@ -69,10 +69,13 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
 
         if (pl) {
           const allTracks = await getAllTracks();
-          // Filter matching trackIds and maintain index order
-          const plTracks = pl.trackIds
-            .map((id) => allTracks.find((t) => t.id === id))
-            .filter((t): t is Track => !!t);
+          const trackMap = new Map<string, Track>();
+          for (const t of allTracks) trackMap.set(t.id, t);
+          const plTracks: Track[] = [];
+          for (const id of pl.trackIds) {
+            const track = trackMap.get(id);
+            if (track) plTracks.push(track);
+          }
           setTracks(plTracks);
         } else {
           setTracks([]);

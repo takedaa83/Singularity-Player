@@ -1,9 +1,9 @@
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, dialog, nativeImage, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, dialog, nativeImage, powerSaveBlocker, shell, utilityProcess } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const https = require('https');
-const { fork, spawn } = require('child_process');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { DiscordRpcClient } = require('./discordRpc');
 
 // Explicit Windows Application User Model ID ensures Windows taskbar and task manager
@@ -35,7 +35,9 @@ let serverProcess = null;
 let discordRpc = null;
 let powerSaveId = null;
 
+let cachedIconPath = undefined;
 function getAppIconPath() {
+  if (cachedIconPath !== undefined) return cachedIconPath;
   const candidates = [
     path.join(process.resourcesPath, 'app.asar.unpacked', 'build', 'icon.ico'),
     path.join(process.resourcesPath, 'app.asar.unpacked', 'build', 'icon.png'),
@@ -48,7 +50,8 @@ function getAppIconPath() {
     path.join(__dirname, '..', 'client', 'dist', 'icon-192.png'),
     path.join(__dirname, '..', 'client', 'public', 'icon-192.png'),
   ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
+  cachedIconPath = candidates.find((p) => fs.existsSync(p)) || null;
+  return cachedIconPath;
 }
 
 function getAppIcon() {
@@ -84,60 +87,130 @@ let currentTrackState = {
   duration: 0
 };
 
-const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+const isDev =
+  process.env.NODE_ENV === 'development' ||
+  (!app.isPackaged &&
+    process.env.NODE_ENV !== 'production' &&
+    !process.argv.includes('--embedded-server'));
 const PORT = process.env.PORT || 8000;
 const SERVER_URL = isDev && process.env.VITE_DEV_SERVER ? 'http://localhost:5173' : `http://localhost:${PORT}`;
 
-/**
- * Initializes and starts the embedded Express server in production.
- */
-function startInternalServer() {
-  return new Promise((resolve) => {
+function attachNavigationGuards(win) {
+  if (!win || win.isDestroyed()) return;
+  const isAllowedAppUrl = (targetUrl) => {
     try {
-      process.env.PORT = String(PORT);
-      process.env.NODE_ENV = 'production';
-      const writableDataDir = path.join(app.getPath('userData'), 'server_data');
-      process.env.SINGULARITY_DATA_DIR = writableDataDir;
-      if (!fs.existsSync(writableDataDir)) {
-        fs.mkdirSync(writableDataDir, { recursive: true });
+      const parsed = new URL(targetUrl);
+      if (parsed.protocol === 'file:') return true;
+      const appOrigin = new URL(SERVER_URL).origin;
+      return parsed.origin === appOrigin || (isDev && parsed.origin === 'http://localhost:5173');
+    } catch {
+      return false;
+    }
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:') {
+        shell.openExternal(parsed.toString()).catch(() => {});
       }
+    } catch {}
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!isAllowedAppUrl(targetUrl)) {
+      event.preventDefault();
+      try {
+        const parsed = new URL(targetUrl);
+        if (parsed.protocol === 'https:') {
+          shell.openExternal(parsed.toString()).catch(() => {});
+        }
+      } catch {}
+    }
+  });
+}
 
-      const candidates = [
-        path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'dist', 'index.js'),
-        path.join(__dirname, '..', 'server', 'dist', 'index.js'),
-        path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), '..', 'server', 'dist', 'index.js'),
-      ];
+function checkServerHealth(port) {
+  return new Promise((resolve) => {
+    const req = http.get(`http://localhost:${port}/api/health`, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on('error', () => resolve(false));
+    req.setTimeout(500, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
 
-      const serverPath = candidates.find((p) => fs.existsSync(p));
-      if (serverPath) {
-        console.log('[Electron Main] Loading embedded Express server from:', serverPath);
-        require(serverPath);
-      } else {
-        console.warn('[Electron Main] Could not find server/dist/index.js in candidates:', candidates);
-      }
-    } catch (err) {
-      console.error('[Electron Main] Server require error:', err);
+/**
+ * Starts the embedded Express server in an isolated utilityProcess (with clean teardown).
+ */
+async function startInternalServer() {
+  try {
+    const writableDataDir = path.join(app.getPath('userData'), 'server_data');
+    if (!fs.existsSync(writableDataDir)) {
+      fs.mkdirSync(writableDataDir, { recursive: true });
     }
 
-    let count = 0;
-    const interval = setInterval(() => {
-      count++;
-      const req = http.get(`http://localhost:${PORT}/api/health`, (res) => {
-        if (res.statusCode === 200) {
-          clearInterval(interval);
-          console.log(`[Electron Main] Express server health check PASSED on port ${PORT}`);
-          resolve(true);
-        }
+    const candidates = [
+      path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'dist', 'index.js'),
+      path.join(__dirname, '..', 'server', 'dist', 'index.js'),
+      path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), '..', 'server', 'dist', 'index.js'),
+    ];
+
+    const serverPath = candidates.find((p) => fs.existsSync(p));
+    if (!serverPath) {
+      console.warn('[Electron Main] Could not find server/dist/index.js in candidates:', candidates);
+      return false;
+    }
+
+    const serverEnv = {
+      ...process.env,
+      PORT: String(PORT),
+      NODE_ENV: 'production',
+      SINGULARITY_DATA_DIR: writableDataDir,
+      ALLOW_LOCAL_FS_API: 'true',
+    };
+
+    if (utilityProcess && typeof utilityProcess.fork === 'function') {
+      console.log('[Electron Main] Starting Express server in utilityProcess from:', serverPath);
+      serverProcess = utilityProcess.fork(serverPath, [], {
+        env: serverEnv,
+        serviceName: 'Singularity Server',
+        stdio: 'inherit',
       });
-      req.on('error', () => {});
-      req.setTimeout(200, () => req.destroy());
-      if (count > 50) {
-        clearInterval(interval);
-        console.warn('[Electron Main] Express health check timed out after 5s');
-        resolve(false);
-      }
-    }, 100);
-  });
+      serverProcess.on('exit', (code) => {
+        console.log(`[Electron Main] Embedded server exited with code ${code}`);
+        serverProcess = null;
+      });
+    } else {
+      console.log('[Electron Main] Starting embedded Express server via child_process from:', serverPath);
+      serverProcess = spawn(process.execPath, [serverPath], {
+        env: { ...serverEnv, ELECTRON_RUN_AS_NODE: '1' },
+        stdio: 'inherit',
+      });
+      serverProcess.on('exit', (code) => {
+        console.log(`[Electron Main] Embedded server exited with code ${code}`);
+        serverProcess = null;
+      });
+    }
+  } catch (err) {
+    console.error('[Electron Main] Failed to launch internal server:', err);
+    return false;
+  }
+
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const healthy = await checkServerHealth(PORT);
+    if (healthy) {
+      console.log(`[Electron Main] Express server health check PASSED on port ${PORT}`);
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  console.warn('[Electron Main] Express health check timed out after ~9s');
+  return false;
 }
 
 /**
@@ -160,8 +233,10 @@ function createSplashWindow() {
     hasShadow: true,
     icon: iconPath,
     webPreferences: {
-      contextIsolation: false,
-      nodeIntegration: true,
+      preload: path.join(__dirname, 'splashPreload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
     },
   });
 
@@ -188,8 +263,17 @@ function closeSplashAndShowMain() {
   // Tell splash renderer to play exit animation
   splashWindow.webContents.send('splash:close');
 
-  // Listen for the splash renderer to signal that its exit animation is done
-  ipcMain.once('splash:closed', () => {
+  let finished = false;
+  let safetyTimer = null;
+
+  const finalize = () => {
+    if (finished) return;
+    finished = true;
+    if (safetyTimer) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+    ipcMain.removeListener('splash:closed', finalize);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
@@ -198,19 +282,12 @@ function closeSplashAndShowMain() {
       splashWindow.destroy();
       splashWindow = null;
     }
-  });
+  };
 
-  // Safety timeout — if the renderer never responds, force close after 2.5s
-  setTimeout(() => {
-    if (splashWindow && !splashWindow.isDestroyed()) {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-        mainWindow.focus();
-      }
-      splashWindow.destroy();
-      splashWindow = null;
-    }
-  }, 2500);
+  ipcMain.once('splash:closed', finalize);
+
+  // Safety timeout — if the renderer never responds, force close after 2s
+  safetyTimer = setTimeout(finalize, 2000);
 }
 
 /**
@@ -233,11 +310,13 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       webSecurity: true,
       backgroundThrottling: true
     }
   });
+
+  attachNavigationGuards(mainWindow);
 
   mainWindow.loadURL(SERVER_URL).catch((err) => {
     console.warn('[Electron Main] loadURL failed, falling back to local file:', err);
@@ -253,17 +332,19 @@ function createMainWindow() {
     }
   });
 
-  // Enable F12 / Ctrl+Shift+I for DevTools inspection
-  mainWindow.webContents.on('before-input-event', (event, input) => {
-    if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
-      mainWindow.webContents.toggleDevTools();
-      event.preventDefault();
-    }
-  });
+  // Enable F12 / Ctrl+Shift+I for DevTools inspection in development only
+  if (isDev) {
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+        mainWindow.webContents.toggleDevTools();
+        event.preventDefault();
+      }
+    });
+  }
 
   mainWindow.once('ready-to-show', () => {
-    // Graceful splash screen timing
-    const MINIMUM_SPLASH_MS = 2200;
+    // Brief splash grace period without holding startup for 2.8s+
+    const MINIMUM_SPLASH_MS = 400;
     const elapsed = Date.now() - splashStartTime;
     const remaining = Math.max(0, MINIMUM_SPLASH_MS - elapsed);
     setTimeout(() => {
@@ -330,11 +411,15 @@ function toggleMiniPlayerWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
     }
   });
 
-  miniPlayerWindow.loadURL(`${SERVER_URL}/#miniplayer`);
+  attachNavigationGuards(miniPlayerWindow);
+  miniPlayerWindow.loadURL(`${SERVER_URL}/#miniplayer`).catch((err) => {
+    console.warn('[Electron Main] MiniPlayer loadURL failed:', err);
+  });
 
   miniPlayerWindow.on('closed', () => {
     miniPlayerWindow = null;
@@ -439,7 +524,6 @@ function updateTrayMenu() {
           mainWindow.destroy();
         }
         app.quit();
-        process.exit(0);
       }
     }
   ]);
@@ -599,21 +683,56 @@ ipcMain.on('player:state-update', (_, state) => {
 // Native In-App Updater (Desktop)
 // ----------------------------------------------------
 
-async function downloadFileWithRedirects(downloadUrl, destPath, onProgress) {
+const ALLOWED_UPDATE_HOSTS = new Set(['github.com', 'objects.githubusercontent.com']);
+
+function validateUpdateUrl(rawUrl) {
   let parsed;
   try {
-    parsed = new URL(downloadUrl);
-  } catch (err) {
-    throw new Error(`Invalid URL format: ${downloadUrl}`);
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL format: ${rawUrl}`);
   }
-
   if (parsed.protocol !== 'https:') {
     throw new Error('Insecure download protocol: HTTPS is required');
   }
-
-  const allowedHosts = ['github.com', 'objects.githubusercontent.com'];
-  if (!allowedHosts.includes(parsed.hostname)) {
+  if (!ALLOWED_UPDATE_HOSTS.has(parsed.hostname)) {
     throw new Error(`Untrusted host for update download: ${parsed.hostname}`);
+  }
+  return parsed;
+}
+
+async function fetchWithValidatedRedirects(initialUrl, maxRedirects = 5) {
+  let currentUrl = validateUpdateUrl(initialUrl).toString();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const response = await fetch(currentUrl, {
+      headers: {
+        'User-Agent': 'Singularity-Player-Desktop',
+        'Accept': 'application/octet-stream, */*',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(60000),
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      response.body?.cancel().catch(() => {});
+      if (!location) {
+        throw new Error(`Redirect (${response.status}) missing Location header`);
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = validateUpdateUrl(nextUrl).toString();
+      continue;
+    }
+
+    return response;
+  }
+  throw new Error('Too many redirects during update download');
+}
+
+async function downloadFileWithRedirects(downloadUrl, destPath, onProgress, expectedSha256) {
+  const initialParsed = validateUpdateUrl(downloadUrl);
+  if (initialParsed.hostname === 'github.com' && !initialParsed.pathname.startsWith('/takedaa83/Singularity-Player/releases/')) {
+    throw new Error('Update downloads must originate from official Singularity Player GitHub releases');
   }
 
   const updatesDir = path.dirname(destPath);
@@ -621,29 +740,29 @@ async function downloadFileWithRedirects(downloadUrl, destPath, onProgress) {
     fs.mkdirSync(updatesDir, { recursive: true });
   }
 
-  if (fs.existsSync(destPath)) {
-    try { fs.unlinkSync(destPath); } catch {}
-  }
+  const tempPath = `${destPath}.tmp`;
+  try {
+    if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+  } catch {}
 
-  const response = await fetch(downloadUrl, {
-    headers: {
-      'User-Agent': 'Singularity-Player-Desktop',
-      'Accept': 'application/octet-stream, */*'
-    },
-    redirect: 'follow'
-  });
+  const response = await fetchWithValidatedRedirects(initialParsed.toString());
 
   if (!response.ok) {
+    response.body?.cancel().catch(() => {});
     throw new Error(`Download failed with HTTP ${response.status}: ${response.statusText}`);
   }
 
   const totalBytes = parseInt(response.headers.get('content-length') || '0', 10);
-  const fileStream = fs.createWriteStream(destPath);
-  let downloadedBytes = 0;
-
   if (!response.body) {
     throw new Error('Response body is empty');
   }
+
+  const fileStream = fs.createWriteStream(tempPath);
+  const streamErrorPromise = new Promise((_, reject) => {
+    fileStream.once('error', reject);
+  });
+  const hash = crypto.createHash('sha256');
+  let downloadedBytes = 0;
 
   const reader = response.body.getReader();
   try {
@@ -651,8 +770,15 @@ async function downloadFileWithRedirects(downloadUrl, destPath, onProgress) {
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        downloadedBytes += value.length;
-        fileStream.write(Buffer.from(value));
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        downloadedBytes += buf.length;
+        hash.update(buf);
+        if (!fileStream.write(buf)) {
+          await Promise.race([
+            new Promise((resolve) => fileStream.once('drain', resolve)),
+            streamErrorPromise,
+          ]);
+        }
         const percent = totalBytes > 0
           ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
           : Math.min(99, Math.round(downloadedBytes / 1024 / 1024));
@@ -661,18 +787,38 @@ async function downloadFileWithRedirects(downloadUrl, destPath, onProgress) {
         }
       }
     }
-  } finally {
-    await new Promise((resolve, reject) => {
-      fileStream.end(() => resolve());
-      fileStream.on('error', reject);
-    });
+    await Promise.race([
+      new Promise((resolve, reject) => {
+        fileStream.once('error', reject);
+        fileStream.end(() => resolve());
+      }),
+      streamErrorPromise,
+    ]);
+  } catch (err) {
+    fileStream.destroy();
+    reader.cancel().catch(() => {});
+    try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch {}
+    throw err;
   }
 
-  const stats = fs.statSync(destPath);
+  const stats = fs.statSync(tempPath);
   if (stats.size < 1024 * 1024) {
-    try { fs.unlinkSync(destPath); } catch {}
+    try { fs.unlinkSync(tempPath); } catch {}
     throw new Error(`Downloaded installer is incomplete (${stats.size} bytes)`);
   }
+
+  if (expectedSha256) {
+    const actualSha256 = hash.digest('hex').toLowerCase();
+    if (actualSha256 !== String(expectedSha256).trim().toLowerCase()) {
+      try { fs.unlinkSync(tempPath); } catch {}
+      throw new Error(`Update integrity check failed (SHA-256 mismatch)`);
+    }
+  }
+
+  if (fs.existsSync(destPath)) {
+    try { fs.unlinkSync(destPath); } catch {}
+  }
+  fs.renameSync(tempPath, destPath);
 
   if (onProgress) {
     onProgress({ percent: 100, downloadedBytes: stats.size, totalBytes: stats.size });
@@ -680,7 +826,7 @@ async function downloadFileWithRedirects(downloadUrl, destPath, onProgress) {
   return destPath;
 }
 
-ipcMain.handle('updater:download-and-install', async (_, downloadUrl) => {
+ipcMain.handle('updater:download-and-install', async (_, downloadUrl, expectedSha256) => {
   try {
     const updatesDir = path.join(app.getPath('userData'), 'updates');
     if (!fs.existsSync(updatesDir)) {
@@ -693,7 +839,7 @@ ipcMain.handle('updater:download-and-install', async (_, downloadUrl) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('updater:progress', progress);
       }
-    });
+    }, expectedSha256);
 
     console.log('[Native Updater] Download successfully finished:', destPath);
     return { success: true, installerPath: destPath };
@@ -727,8 +873,7 @@ ipcMain.on('updater:restart-and-install', () => {
     }
     setTimeout(() => {
       app.quit();
-      process.exit(0);
-    }, 400);
+    }, 300);
   }
 });
 
@@ -757,7 +902,13 @@ app.whenReady().then(async () => {
 
   // Start server if needed (splash is visible during this wait)
   if (!isDev) {
-    await startInternalServer();
+    const serverReady = await startInternalServer();
+    if (!serverReady) {
+      dialog.showErrorBox(
+        'Singularity Player Server Error',
+        `The embedded audio server failed to start on port ${PORT}. Please restart the app or check if another process is using port ${PORT}.`
+      );
+    }
   }
 
   createMainWindow();
@@ -775,23 +926,17 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (powerSaveId !== null && powerSaveBlocker.isStarted(powerSaveId)) {
+    powerSaveBlocker.stop(powerSaveId);
+    powerSaveId = null;
+  }
   if (discordRpc) discordRpc.destroy();
   if (serverProcess) {
     try {
       serverProcess.kill();
     } catch {}
+    serverProcess = null;
   }
-  try {
-    const candidates = [
-      path.join(process.resourcesPath, 'app.asar.unpacked', 'server', 'dist', 'services', 'processPool.js'),
-      path.join(__dirname, '..', 'server', 'dist', 'services', 'processPool.js'),
-    ];
-    const poolPath = candidates.find((p) => fs.existsSync(p));
-    if (poolPath) {
-      const { ytdlpPool } = require(poolPath);
-      ytdlpPool?.shutdownAll?.();
-    }
-  } catch (err) {}
 });
 
 app.on('window-all-closed', () => {

@@ -15,13 +15,7 @@ import { LoadingSkeleton } from '../ui/LoadingSkeleton';
 import { formatDuration } from '../../utils/formatDuration';
 import { TrackContextMenu } from '../ui/TrackContextMenu';
 import { AddToPlaylistModal } from '../library/AddToPlaylistModal';
-
-interface WikipediaSummary {
-  extract?: string;
-  originalimage?: { source: string };
-  thumbnail?: { source: string };
-  description?: string;
-}
+import { WikipediaSummary, fetchWikipediaSummary } from '../../utils/wikipedia';
 
 interface SimilarArtist {
   name: string;
@@ -60,7 +54,7 @@ interface ArtistTrackRowProps {
   onToggleFavorite: (trackId: string) => void;
 }
 
-const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
+const ArtistTrackRow: React.FC<ArtistTrackRowProps> = React.memo(({
   track,
   index,
   queue,
@@ -68,9 +62,9 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
   liked,
   onToggleFavorite
 }) => {
-  const currentTrack = usePlayerStore(state => state.currentTrack);
-  const isPlaying = usePlayerStore(state => state.isPlaying);
-  const isBuffering = usePlayerStore(state => state.isBuffering);
+  const isCurrent = usePlayerStore(state => state.currentTrack?.id === track.id);
+  const isPlaying = usePlayerStore(state => state.currentTrack?.id === track.id && state.isPlaying);
+  const isBuffering = usePlayerStore(state => state.currentTrack?.id === track.id && state.isBuffering);
   const playTrack = usePlayerStore(state => state.playTrack);
   const playNext = usePlayerStore(state => state.playNext);
   const addToQueue = usePlayerStore(state => state.addToQueue);
@@ -79,8 +73,6 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const navigate = useNavigate();
   const { toast } = useToast();
-  
-  const isCurrent = currentTrack?.id === track.id;
   
   const handlePlayClick = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -140,12 +132,13 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
 
           {/* Cover Art */}
           <div className="w-10 h-10 rounded-lg overflow-hidden bg-neutral-900 border border-white/5 shrink-0 relative">
-            {track.coverArtUrl ? (
+            {api.coverUrl(track.coverArtUrl, track.videoId) ? (
               <img 
                 src={api.coverUrl(track.coverArtUrl, track.videoId)!} 
                 alt={track.title} 
                 className="w-full h-full object-cover" 
-                loading="lazy" 
+                loading="lazy"
+                decoding="async"
               />
             ) : (
               <div className="w-full h-full flex items-center justify-center">
@@ -214,27 +207,29 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
         </div>
       </div>
 
-      <TrackContextMenu
-        track={track}
-        anchorPosition={contextMenuPosition}
-        onClose={() => setContextMenuPosition(null)}
-        onPlay={handlePlayClick}
-        onAddToPlaylist={() => setShowAddToPlaylist(true)}
-        onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
-        onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
-        onToggleFavorite={handleFavoriteClick}
-        onDownload={async () => {
-          try {
-            useDownloadStore.getState().enqueue(track);
-            toast('Added to download queue', 'info');
-          } catch (err) {
-            console.error('Download enqueue failed:', err);
-          }
-        }}
-        onGoToArtist={() => navigate(`/artist/${encodeURIComponent(track.artist)}`)}
-        onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
-        isFavorite={liked}
-      />
+      {contextMenuPosition && (
+        <TrackContextMenu
+          track={track}
+          anchorPosition={contextMenuPosition}
+          onClose={() => setContextMenuPosition(null)}
+          onPlay={handlePlayClick}
+          onAddToPlaylist={() => setShowAddToPlaylist(true)}
+          onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
+          onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
+          onToggleFavorite={handleFavoriteClick}
+          onDownload={async () => {
+            try {
+              useDownloadStore.getState().enqueue(track);
+              toast('Added to download queue', 'info');
+            } catch (err) {
+              console.error('Download enqueue failed:', err);
+            }
+          }}
+          onGoToArtist={() => navigate(`/artist/${encodeURIComponent(track.artist)}`)}
+          onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
+          isFavorite={liked}
+        />
+      )}
 
       {showAddToPlaylist && (
         <AddToPlaylistModal
@@ -245,7 +240,8 @@ const ArtistTrackRow: React.FC<ArtistTrackRowProps> = ({
       )}
     </>
   );
-};
+});
+ArtistTrackRow.displayName = 'ArtistTrackRow';
 
 export const ArtistPage: React.FC = () => {
   const { name } = useParams<{ name: string }>();
@@ -256,6 +252,7 @@ export const ArtistPage: React.FC = () => {
   const playTrack = usePlayerStore(state => state.playTrack);
   const setQueue = usePlayerStore(state => state.setQueue);
   const favorites = usePlayerStore(state => state.favorites);
+  const favoriteSet = useMemo(() => new Set(favorites || []), [favorites]);
   const { getAllTracks, getPlaybackHistory, toggleFavorite } = useLibraryDB();
   
   const [libraryTracks, setLibraryTracks] = useState<Track[]>([]);
@@ -293,6 +290,9 @@ export const ArtistPage: React.FC = () => {
   };
 
   useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
     const fetchData = async () => {
       setLoading(true);
       setWikiLoading(true);
@@ -302,6 +302,7 @@ export const ArtistPage: React.FC = () => {
           getPlaybackHistory(),
           initDB()
         ]);
+        if (cancelled) return;
 
         // 1. Fetch library tracks for this artist
         const artistLibTracks = allLibTracks.filter(
@@ -318,31 +319,30 @@ export const ArtistPage: React.FC = () => {
 
         // 3. Fetch follow state
         const entry = await db.get('settings', 'followed_artists');
+        if (cancelled) return;
         const followedList = entry ? entry.value : [];
         setIsFollowed(followedList.includes(artistName));
 
         // 4. Search online for discoverable tracks
         const onlineResults = await api.search(artistName);
+        if (cancelled) return;
         const artistOnlineTracks = onlineResults.filter(
           (t: Track) => t.artist.toLowerCase().includes(artistName.toLowerCase())
         );
         setDiscoveredTracks(artistOnlineTracks);
 
-        // 5. Fetch Wikipedia summary & banner photo
-        try {
-          const res = await fetch(
-            `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(artistName)}`
-          );
-          if (res.ok) {
-            const data: WikipediaSummary = await res.json();
-            setWikiData(data);
-            setWikiImage(data.originalimage?.source || data.thumbnail?.source || null);
-          }
-        } catch (err) {
-          console.error('[ArtistPage] Failed to fetch wiki description:', err);
-        } finally {
-          setWikiLoading(false);
-        }
+        // 5. Fetch Wikipedia summary & banner photo (cached & concurrency-limited)
+        fetchWikipediaSummary(artistName, controller.signal)
+          .then((data) => {
+            if (!cancelled) {
+              setWikiData(data);
+              setWikiImage(data?.originalimage?.source || data?.thumbnail?.source || null);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setWikiLoading(false);
+          });
 
         // 6. Compute similar artists from user library based on genre match
         const artistGenres = new Set(artistLibTracks.map(t => (t.genre || '').toLowerCase().trim()).filter(Boolean));
@@ -369,40 +369,32 @@ export const ArtistPage: React.FC = () => {
             .sort((a, b) => b.score - a.score)
             .slice(0, 5);
 
-          // Resolve profile pictures from Wikipedia API in parallel
           const resolvedSimilar = await Promise.all(
             similarSorted.map(async (sa) => {
-              let imgUrl: string | null = null;
-              try {
-                const res = await fetch(
-                  `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(sa.name)}`
-                );
-                if (res.ok) {
-                  const data = await res.json();
-                  imgUrl = data.originalimage?.source || data.thumbnail?.source || null;
-                }
-              } catch (e) {
-                // Ignore
-              }
+              const data = await fetchWikipediaSummary(sa.name, controller.signal).catch(() => null);
               return {
                 name: sa.name,
-                imageUrl: imgUrl,
+                imageUrl: data?.originalimage?.source || data?.thumbnail?.source || null,
                 genres: sa.genres
               };
             })
           );
-          setSimilarArtists(resolvedSimilar);
+          if (!cancelled) setSimilarArtists(resolvedSimilar);
         }
 
       } catch (err) {
         console.error('Error fetching artist page data:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchData();
-  }, [artistName]);
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [artistName, getAllTracks, getPlaybackHistory]);
 
   const handleArtistClick = (name: string) => {
     navigate(`/artist/${encodeURIComponent(name)}`);
@@ -683,7 +675,7 @@ export const ArtistPage: React.FC = () => {
                         index={idx}
                         queue={topSongs}
                         playCount={playCounts.get(track.id) || 0}
-                        liked={favorites?.includes(track.id) || false}
+                        liked={favoriteSet.has(track.id)}
                         onToggleFavorite={handleToggleFavorite}
                       />
                     ))}
@@ -718,6 +710,8 @@ export const ArtistPage: React.FC = () => {
                         <img 
                           src={api.coverUrl(album.coverUrl)!} 
                           alt={album.title} 
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         />
                       ) : (
@@ -832,6 +826,8 @@ export const ArtistPage: React.FC = () => {
                           <img 
                             src={sa.imageUrl} 
                             alt={sa.name} 
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
                           />
                         ) : (

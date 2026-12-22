@@ -105,21 +105,21 @@ export const tokens = {
 
 // Helper to adjust hex colors for light/dark shades
 const adjustHexColor = (hex: string, percent: number) => {
-  try {
-    const cleanHex = hex.replace('#', '');
-    const num = parseInt(cleanHex, 16);
-    let r = (num >> 16) + Math.round(2.55 * percent);
-    let g = ((num >> 8) & 0x00ff) + Math.round(2.55 * percent);
-    let b = (num & 0x0000ff) + Math.round(2.55 * percent);
-
-    r = Math.min(255, Math.max(0, r));
-    g = Math.min(255, Math.max(0, g));
-    b = Math.min(255, Math.max(0, b));
-
-    return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
-  } catch {
+  if (typeof hex !== 'string') return hex;
+  let cleanHex = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(cleanHex)) {
+    cleanHex = cleanHex.split('').map((c) => c + c).join('');
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(cleanHex)) {
     return hex;
   }
+  const num = parseInt(cleanHex, 16);
+  const delta = Math.round(2.55 * percent);
+  const r = Math.min(255, Math.max(0, (num >> 16) + delta));
+  const g = Math.min(255, Math.max(0, ((num >> 8) & 0x00ff) + delta));
+  const b = Math.min(255, Math.max(0, (num & 0x0000ff) + delta));
+
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 };
 
 export const getMuiTheme = (themeMode: 'light' | 'dark', accentColor: string) => {
@@ -226,7 +226,7 @@ export const getMuiTheme = (themeMode: 'light' | 'dark', accentColor: string) =>
         styleOverrides: {
           root: {
             borderRadius: tokens.radius.lg,
-            transition: tokens.transitions.fast,
+            transition: 'background-color 220ms cubic-bezier(0.16, 1, 0.3, 1), color 220ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
             '&:hover': {
               backgroundColor: alpha(tokens.colors.textPrimary, 0.08),
             },

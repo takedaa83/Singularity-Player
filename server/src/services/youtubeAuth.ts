@@ -10,6 +10,7 @@ export interface CookieMap {
 const YOUTUBE_COOKIE = process.env.YOUTUBE_COOKIE || '';
 
 let cachedCookiePath: string | null = null;
+let exitHookRegistered = false;
 
 /**
  * Returns the raw YOUTUBE_COOKIE string or an empty string.
@@ -94,19 +95,22 @@ export function getCookieFilePath(): string | null {
       netscapeContent += `.youtube.com\tTRUE\t/\tTRUE\t${expiry}\t${name}\t${value}\n`;
     }
 
-    const tempPath = path.join(os.tmpdir(), `youtube_cookies_${Date.now()}.txt`);
-    fs.writeFileSync(tempPath, netscapeContent, 'utf-8');
+    const tempPath = path.join(os.tmpdir(), `youtube_cookies_${process.pid}_${Date.now()}.txt`);
+    fs.writeFileSync(tempPath, netscapeContent, { encoding: 'utf-8', mode: 0o600 });
     cachedCookiePath = tempPath;
     console.log(`[youtubeAuth] Netscape cookies file written to: ${tempPath}`);
     
-    // Register process exit hook to cleanup the temp cookies file
-    process.on('exit', () => {
-      try {
-        if (cachedCookiePath && fs.existsSync(cachedCookiePath)) {
-          fs.unlinkSync(cachedCookiePath);
-        }
-      } catch {}
-    });
+    // Register process exit hook once to cleanup the temp cookies file
+    if (!exitHookRegistered) {
+      exitHookRegistered = true;
+      process.on('exit', () => {
+        try {
+          if (cachedCookiePath && fs.existsSync(cachedCookiePath)) {
+            fs.unlinkSync(cachedCookiePath);
+          }
+        } catch {}
+      });
+    }
 
     return tempPath;
   } catch (err: any) {

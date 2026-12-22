@@ -1,6 +1,7 @@
 // Aggregated search service pulling from YouTube, Deezer, and iTunes.
 
 import { searchYouTube } from './youtubeService';
+import { fetchWithTimeout } from '../utils/http';
 
 export interface ExternalTrack {
   id: string;
@@ -19,8 +20,18 @@ export interface ExternalTrack {
 
 export class SearchService {
   private static cache = new Map<string, { data: ExternalTrack[]; expiry: number }>();
-  private static CACHE_TTL = 15 * 60 * 1000; // 15 minutes
-  private static CACHE_MAX_SIZE = 200; // Maximum cached queries
+  private static inFlightSearches = new Map<string, Promise<ExternalTrack[]>>();
+  private static CACHE_TTL = 15 * 60 * 1000;
+  private static CACHE_MAX_SIZE = 200;
+
+  private static suggestionsCache = new Map<string, { data: string[]; expiry: number }>();
+  private static inFlightSuggestions = new Map<string, Promise<string[]>>();
+  private static SUGGESTIONS_CACHE_TTL = 2 * 60 * 1000;
+  private static MAX_SUGGESTIONS_CACHE = 200;
+
+  private static MAX_QUERY_COUNTS = 500;
+  private static cachedTrending: string[] | null = null;
+  private static trendingDirty = true;
 
   public static clearSearchCache(): void {
     this.cache.clear();
@@ -28,30 +39,22 @@ export class SearchService {
   }
 
   private static normalizeString(str: string): string {
-    return str
+    return (str || '')
+      .normalize('NFKC')
       .toLowerCase()
-      .replace(/[^a-z0-9]/g, '')
+      .replace(/[^\p{L}\p{N}]/gu, '')
       .trim();
   }
 
-  /**
-   * Prune expired cache entries and evict oldest if over the size limit.
-   */
   private static pruneCache(): void {
     const now = Date.now();
-
-    // 1. Remove all expired entries
     for (const [key, value] of this.cache) {
       if (value.expiry <= now) {
         this.cache.delete(key);
       }
     }
-
-    // 2. If still over limit, evict oldest entries by expiry
     if (this.cache.size > this.CACHE_MAX_SIZE) {
-      const entries = Array.from(this.cache.entries())
-        .sort((a, b) => a[1].expiry - b[1].expiry);
-      
+      const entries = Array.from(this.cache.entries()).sort((a, b) => a[1].expiry - b[1].expiry);
       const toRemove = this.cache.size - this.CACHE_MAX_SIZE;
       for (let i = 0; i < toRemove; i++) {
         this.cache.delete(entries[i][0]);
@@ -70,115 +73,145 @@ export class SearchService {
     ['taylor swift', 3],
   ]);
 
+  private static recordQuery(raw: string): void {
+    const trimmed = raw.trim();
+    if (trimmed.length < 2) return;
+    const lower = trimmed.toLowerCase().slice(0, 100);
+    if (!this.queryCounts.has(lower) && this.queryCounts.size >= this.MAX_QUERY_COUNTS) {
+      // Evict the lowest-count entry to keep memory bounded
+      let minKey: string | null = null;
+      let minCount = Infinity;
+      for (const [k, v] of this.queryCounts.entries()) {
+        if (v < minCount) {
+          minCount = v;
+          minKey = k;
+        }
+      }
+      if (minKey !== null) this.queryCounts.delete(minKey);
+    }
+    this.queryCounts.set(lower, (this.queryCounts.get(lower) || 0) + 1);
+    this.trendingDirty = true;
+  }
+
   public static getTrendingSearches(): string[] {
-    return Array.from(this.queryCounts.entries())
+    if (!this.trendingDirty && this.cachedTrending) {
+      return this.cachedTrending;
+    }
+    this.cachedTrending = Array.from(this.queryCounts.entries())
       .sort((a, b) => b[1] - a[1])
       .map(([query]) => query)
       .slice(0, 8);
+    this.trendingDirty = false;
+    return this.cachedTrending;
   }
 
-  /**
-   * Main search method pulling from YouTube, Deezer, and iTunes in parallel.
-   * YouTube results are placed first since they have full playback capability.
-   */
   public static async search(query: string): Promise<ExternalTrack[]> {
-    const trimmed = query.trim();
-    if (trimmed.length >= 2) {
-      const lower = trimmed.toLowerCase();
-      this.queryCounts.set(lower, (this.queryCounts.get(lower) || 0) + 1);
-    }
+    this.recordQuery(query);
 
     const cacheKey = this.normalizeString(query);
+    if (!cacheKey) return [];
+
     const cached = this.cache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) {
       return cached.data;
     }
 
-    try {
-      const settled = await Promise.allSettled([
-        this.fetchYouTube(query),
-        this.fetchDeezer(query),
-        this.fetchITunes(query)
-      ]);
+    const pending = this.inFlightSearches.get(cacheKey);
+    if (pending) return pending;
 
-      const youtubeResults = settled[0].status === 'fulfilled' ? settled[0].value : [];
-      const deezerResults = settled[1].status === 'fulfilled' ? settled[1].value : [];
-      const itunesResults = settled[2].status === 'fulfilled' ? settled[2].value : [];
+    const promise = (async () => {
+      try {
+        const settled = await Promise.allSettled([
+          this.fetchYouTube(query),
+          this.fetchDeezer(query),
+          this.fetchITunes(query),
+        ]);
 
-      const aggregated = this.mergeAndDeduplicate(youtubeResults, deezerResults, itunesResults);
+        const youtubeResults = settled[0].status === 'fulfilled' ? settled[0].value : [];
+        const deezerResults = settled[1].status === 'fulfilled' ? settled[1].value : [];
+        const itunesResults = settled[2].status === 'fulfilled' ? settled[2].value : [];
 
-      this.pruneCache();
+        const aggregated = this.mergeAndDeduplicate(youtubeResults, deezerResults, itunesResults);
 
-      this.cache.set(cacheKey, {
-        data: aggregated,
-        expiry: Date.now() + this.CACHE_TTL
-      });
+        this.pruneCache();
+        this.cache.set(cacheKey, {
+          data: aggregated,
+          expiry: Date.now() + this.CACHE_TTL,
+        });
 
-      return aggregated;
-    } catch (error) {
-      console.error('Error executing aggregated search:', error);
-      return [];
-    }
+        return aggregated;
+      } catch (error) {
+        console.error('Error executing aggregated search:', error);
+        return [];
+      } finally {
+        this.inFlightSearches.delete(cacheKey);
+      }
+    })();
+
+    this.inFlightSearches.set(cacheKey, promise);
+    return promise;
   }
 
-  private static suggestionsCache = new Map<string, { data: string[]; expiry: number }>();
-  private static SUGGESTIONS_CACHE_TTL = 2 * 60 * 1000; // 2 minutes
-  private static MAX_SUGGESTIONS_CACHE = 200;
-
-  /**
-   * Search autocompletion suggestions
-   */
   public static async getSuggestions(query: string): Promise<string[]> {
     if (!query || query.trim().length < 2) return [];
 
     const cacheKey = this.normalizeString(query);
+    if (!cacheKey) return [];
+
     const cached = this.suggestionsCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) {
       return cached.data;
     }
 
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000); // 5s timeout
-      const res = await fetch(`https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=5`, {
-        signal: controller.signal
-      });
-      clearTimeout(timeout);
-      if (!res.ok) return [];
-      const json = await res.json() as any;
-      if (json && Array.isArray(json.data)) {
-        const suggestions = new Set<string>();
-        for (const item of json.data) {
-          suggestions.add(item.title);
-          if (suggestions.size >= 5) break;
+    const pending = this.inFlightSuggestions.get(cacheKey);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      try {
+        const res = await fetchWithTimeout(
+          `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=5`,
+          {},
+          5000
+        );
+        if (!res.ok) return [];
+        const json = (await res.json()) as any;
+        if (json && Array.isArray(json.data)) {
+          const suggestions = new Set<string>();
+          for (const item of json.data) {
+            if (typeof item?.title === 'string' && item.title.trim()) {
+              suggestions.add(item.title);
+            }
+            if (suggestions.size >= 5) break;
+          }
+          const result = Array.from(suggestions);
+          if (this.suggestionsCache.size >= this.MAX_SUGGESTIONS_CACHE) {
+            const oldest = this.suggestionsCache.keys().next().value;
+            if (oldest !== undefined) this.suggestionsCache.delete(oldest);
+          }
+          this.suggestionsCache.set(cacheKey, {
+            data: result,
+            expiry: Date.now() + this.SUGGESTIONS_CACHE_TTL,
+          });
+          return result;
         }
-        const result = Array.from(suggestions);
-        // Bound cache size
-        if (this.suggestionsCache.size >= this.MAX_SUGGESTIONS_CACHE) {
-          const oldest = this.suggestionsCache.keys().next().value;
-          if (oldest) this.suggestionsCache.delete(oldest);
+      } catch (e: any) {
+        if (e?.name !== 'AbortError' && e?.name !== 'TimeoutError') {
+          console.error('Error fetching suggestions:', e);
         }
-        this.suggestionsCache.set(cacheKey, {
-          data: result,
-          expiry: Date.now() + this.SUGGESTIONS_CACHE_TTL
-        });
-        return result;
+      } finally {
+        this.inFlightSuggestions.delete(cacheKey);
       }
-    } catch (e: any) {
-      if (e?.name !== 'AbortError') {
-        console.error('Error fetching suggestions:', e);
-      }
-    }
-    return [];
+      return [];
+    })();
+
+    this.inFlightSuggestions.set(cacheKey, promise);
+    return promise;
   }
 
-  /**
-   * Fetch from YouTube Music via youtubei.js
-   */
   private static async fetchYouTube(query: string): Promise<ExternalTrack[]> {
     try {
       const results = await searchYouTube(query);
-      return results.map(item => ({
+      return results.map((item) => ({
         id: `yt-${item.videoId}`,
         title: item.title,
         artist: item.artist,
@@ -201,23 +234,23 @@ export class SearchService {
   private static async fetchDeezer(query: string): Promise<ExternalTrack[]> {
     try {
       const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=15`;
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 7000);
       if (!res.ok) return [];
-      const json = await res.json() as any;
+      const json = (await res.json()) as any;
       if (!json || !Array.isArray(json.data)) return [];
 
       return json.data.map((item: any) => ({
         id: `deezer-${item.id}`,
         title: item.title,
-        artist: item.artist.name,
-        album: item.album.title,
-        duration: item.duration,
-        coverArtUrl: item.album.cover_medium || item.album.cover_big || null,
+        artist: item.artist?.name || 'Unknown Artist',
+        album: item.album?.title || 'Single',
+        duration: item.duration || 0,
+        coverArtUrl: item.album?.cover_medium || item.album?.cover_big || null,
         previewUrl: item.preview || null,
         streamUrl: item.preview || null,
         source: 'deezer' as const,
         quality: '128kbps MP3 (30s Preview)',
-        bitrate: 128
+        bitrate: 128,
       }));
     } catch (e) {
       console.error('Deezer search error:', e);
@@ -228,9 +261,9 @@ export class SearchService {
   private static async fetchITunes(query: string): Promise<ExternalTrack[]> {
     try {
       const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&limit=15`;
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 7000);
       if (!res.ok) return [];
-      const json = await res.json() as any;
+      const json = (await res.json()) as any;
       if (!json || !Array.isArray(json.results)) return [];
 
       return json.results.map((item: any) => {
@@ -244,13 +277,13 @@ export class SearchService {
           title: item.trackName,
           artist: item.artistName,
           album: item.collectionName || 'Single',
-          duration: Math.round(item.trackTimeMillis / 1000),
+          duration: Math.round((item.trackTimeMillis || 0) / 1000),
           coverArtUrl: artwork,
           previewUrl: item.previewUrl || null,
           streamUrl: item.previewUrl || null,
           source: 'itunes' as const,
           quality: 'AAC 256kbps (30s Preview)',
-          bitrate: 256
+          bitrate: 256,
         };
       });
     } catch (e) {
@@ -264,9 +297,8 @@ export class SearchService {
     deezer: ExternalTrack[],
     itunes: ExternalTrack[]
   ): ExternalTrack[] {
-    // YouTube results first (prioritized), then Deezer, then iTunes
     const list = [...youtube, ...deezer, ...itunes];
-    const seen = new Map<string, number>(); // key -> index in results
+    const seen = new Map<string, number>();
     const results: ExternalTrack[] = [];
 
     for (const track of list) {
@@ -278,11 +310,8 @@ export class SearchService {
       if (existingIdx === undefined) {
         seen.set(key, results.length);
         results.push(track);
-      } else {
-        // Favor YouTube (full playback) over preview-only sources
-        if (track.source === 'youtube' && results[existingIdx].source !== 'youtube') {
-          results[existingIdx] = track;
-        }
+      } else if (track.source === 'youtube' && results[existingIdx].source !== 'youtube') {
+        results[existingIdx] = track;
       }
     }
 

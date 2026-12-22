@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { UploadCloud, FileAudio, Check, AlertCircle, Loader2 } from 'lucide-react';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { Track } from '../../types';
+import { api } from '../../utils/api';
 
 interface UploadZoneProps {
   onClose: () => void;
@@ -78,14 +79,14 @@ export const UploadZone: React.FC<UploadZoneProps> = ({ onClose, triggerRefresh 
     validFiles.forEach(f => formData.append('files', f));
 
     try {
-      const res = await fetch('/api/upload', {
+      const res = await fetch(`${api.baseUrl}/api/upload`, {
         method: 'POST',
         body: formData
       });
 
       if (!res.ok) {
-        const errJson = await res.json();
-        throw new Error(errJson.error || 'Upload failed');
+        const errJson = await res.json().catch(() => null);
+        throw new Error(errJson?.error || `Upload failed (HTTP ${res.status})`);
       }
 
       const data = await res.json();

@@ -39,11 +39,11 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
   isFavorite,
   onCreateSimilarPlaylist,
 }) => {
-  if (!track) return null;
+  if (!track || !anchorPosition) return null;
 
   return (
     <Menu
-      open={!!anchorPosition}
+      open={Boolean(anchorPosition)}
       onClose={onClose}
       anchorReference="anchorPosition"
       anchorPosition={anchorPosition || undefined}
@@ -83,7 +83,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <Play size={15} color="var(--primary)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5, fontWeight: 600 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5, fontWeight: 600 } } }}>
             Play Now
           </ListItemText>
         </MenuItem>
@@ -94,7 +94,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <FolderPlus size={15} color="#38bdf8" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5, fontWeight: 600 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5, fontWeight: 600 } } }}>
             Add to Playlist...
           </ListItemText>
         </MenuItem>
@@ -105,7 +105,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <ListPlus size={15} color="rgba(148, 163, 184, 0.8)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Add to Queue
           </ListItemText>
         </MenuItem>
@@ -116,7 +116,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <Plus size={15} color="rgba(148, 163, 184, 0.8)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Play Next
           </ListItemText>
         </MenuItem>
@@ -127,7 +127,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <Radio size={15} color="#a855f7" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Start Song Radio
           </ListItemText>
         </MenuItem>
@@ -144,7 +144,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
               fill={isFavorite ? '#fa2d55' : 'none'}
             />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             {isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
           </ListItemText>
         </MenuItem>
@@ -155,7 +155,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <Download size={15} color="rgba(148, 163, 184, 0.8)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Download Track
           </ListItemText>
         </MenuItem>
@@ -166,7 +166,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <Package size={15} color="rgba(148, 163, 184, 0.8)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Add to Batch Packager
           </ListItemText>
         </MenuItem>
@@ -179,7 +179,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <User size={15} color="rgba(148, 163, 184, 0.8)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Go to Artist
           </ListItemText>
         </MenuItem>
@@ -190,7 +190,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           <ListItemIcon sx={{ minWidth: 28 }}>
             <Disc size={15} color="rgba(148, 163, 184, 0.8)" />
           </ListItemIcon>
-          <ListItemText primaryTypographyProps={{ fontSize: 12.5 }}>
+          <ListItemText slotProps={{ primary: { sx: { fontSize: 12.5 } } }}>
             Go to Album
           </ListItemText>
         </MenuItem>
@@ -204,7 +204,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
               <Trash2 size={15} color="#ef4444" />
             </ListItemIcon>
             <ListItemText
-              primaryTypographyProps={{ fontSize: 12.5, color: '#ef4444' }}
+              slotProps={{ primary: { sx: { fontSize: 12.5, color: '#ef4444' } } }}
             >
               Delete from Library
             </ListItemText>

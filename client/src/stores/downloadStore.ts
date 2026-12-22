@@ -5,7 +5,6 @@ import { api } from '../utils/api';
 interface DownloadStore {
   queue: DownloadQueueItem[];
   maxConcurrent: number;
-  // Actions
   enqueue: (track: Track) => void;
   enqueueBatch: (tracks: Track[]) => void;
   startNext: () => void;
@@ -18,9 +17,35 @@ interface DownloadStore {
   resume: (id: string) => void;
   clearCompleted: () => void;
   setMaxConcurrent: (n: number) => void;
-  // Computed
   getActiveCount: () => number;
   getQueuedCount: () => number;
+}
+
+const activeControllers = new Map<string, AbortController>();
+const activeJobIds = new Map<string, string>();
+const scheduledTimers = new Set<ReturnType<typeof setTimeout>>();
+const lastProgressEmit = new Map<string, { time: number; progress: number }>();
+
+function scheduleStartNext(get: () => DownloadStore, delayMs: number): void {
+  const timer = setTimeout(() => {
+    scheduledTimers.delete(timer);
+    get().startNext();
+  }, delayMs);
+  scheduledTimers.add(timer);
+}
+
+function abortDownload(id: string): void {
+  const controller = activeControllers.get(id);
+  if (controller) {
+    controller.abort();
+    activeControllers.delete(id);
+  }
+  const jobId = activeJobIds.get(id);
+  if (jobId) {
+    activeJobIds.delete(id);
+    fetch(`${api.baseUrl}/api/downloads/cancel/${jobId}`, { method: 'DELETE' }).catch(() => {});
+  }
+  lastProgressEmit.delete(id);
 }
 
 function createDownloadId(): string {
@@ -42,8 +67,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       retryCount: 0,
     };
     set((state) => ({ queue: [...state.queue, item] }));
-    // Auto-start if capacity available
-    setTimeout(() => get().startNext(), 50);
+    scheduleStartNext(get, 50);
   },
 
   enqueueBatch: (tracks) => {
@@ -57,7 +81,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
       retryCount: 0,
     }));
     set((state) => ({ queue: [...state.queue, ...items] }));
-    setTimeout(() => get().startNext(), 50);
+    scheduleStartNext(get, 50);
   },
 
   startNext: () => {
@@ -72,22 +96,36 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
 
     if (nextQueued.length === 0) return;
 
-    // Mark as active
+    const nextIds = new Set(nextQueued.map((n) => n.id));
     set((s) => ({
       queue: s.queue.map((d) =>
-        nextQueued.some((n) => n.id === d.id)
+        nextIds.has(d.id)
           ? { ...d, status: 'active' as DownloadStatus, startedAt: Date.now() }
           : d
       ),
     }));
 
-    // Start actual downloads
     for (const item of nextQueued) {
-      performDownload(item, get, set);
+      void performDownload(item, get);
     }
   },
 
   updateProgress: (id, progress, speed, eta) => {
+    const now = performance.now();
+    const prev = lastProgressEmit.get(id);
+    if (progress === -1 && prev?.progress === -1) {
+      return;
+    }
+    if (
+      prev &&
+      progress !== 100 &&
+      now - prev.time < 150 &&
+      Math.abs(progress - prev.progress) < 1
+    ) {
+      return;
+    }
+    lastProgressEmit.set(id, { time: now, progress });
+
     set((state) => ({
       queue: state.queue.map((d) =>
         d.id === id
@@ -98,45 +136,48 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   },
 
   markComplete: (id) => {
+    activeControllers.delete(id);
+    activeJobIds.delete(id);
+    lastProgressEmit.delete(id);
     set((state) => ({
       queue: state.queue.map((d) =>
         d.id === id ? { ...d, status: 'completed', progress: 100, completedAt: Date.now() } : d
       ),
     }));
-    // Start next in queue with a random pacing delay (1.0s - 2.5s) to avoid rate limits
-    const delay = Math.floor(Math.random() * 1500) + 1000;
-    setTimeout(() => get().startNext(), delay);
+    scheduleStartNext(get, Math.floor(Math.random() * 1500) + 1000);
   },
 
   markFailed: (id, error) => {
+    activeControllers.delete(id);
+    activeJobIds.delete(id);
+    lastProgressEmit.delete(id);
     set((state) => ({
       queue: state.queue.map((d) =>
         d.id === id ? { ...d, status: 'failed', error } : d
       ),
     }));
-    // Start next in queue with a random pacing delay
-    const delay = Math.floor(Math.random() * 1500) + 1000;
-    setTimeout(() => get().startNext(), delay);
+    scheduleStartNext(get, Math.floor(Math.random() * 1500) + 1000);
   },
 
   retry: (id) => {
+    abortDownload(id);
     set((state) => ({
       queue: state.queue.map((d) =>
         d.id === id ? { ...d, status: 'queued', progress: 0, error: undefined, retryCount: d.retryCount + 1 } : d
       ),
     }));
-    // Stagger retry triggers
-    const delay = Math.floor(Math.random() * 1500) + 1000;
-    setTimeout(() => get().startNext(), delay);
+    scheduleStartNext(get, Math.floor(Math.random() * 1500) + 1000);
   },
 
   cancel: (id) => {
+    abortDownload(id);
     set((state) => ({
       queue: state.queue.filter((d) => d.id !== id),
     }));
   },
 
   pause: (id) => {
+    abortDownload(id);
     set((state) => ({
       queue: state.queue.map((d) =>
         d.id === id ? { ...d, status: 'paused' } : d
@@ -150,7 +191,7 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
         d.id === id ? { ...d, status: 'queued' } : d
       ),
     }));
-    setTimeout(() => get().startNext(), 50);
+    scheduleStartNext(get, 50);
   },
 
   clearCompleted: () => {
@@ -167,8 +208,6 @@ export const useDownloadStore = create<DownloadStore>((set, get) => ({
   getQueuedCount: () => get().queue.filter((d) => d.status === 'queued').length,
 }));
 
-// ─── Download execution ──────────────────────────────────────────────
-
 function parseSpeedToBytes(speedStr: string): number {
   if (!speedStr) return 0;
   const match = speedStr.match(/([0-9.]+)\s*(\w+)/);
@@ -184,31 +223,42 @@ function parseSpeedToBytes(speedStr: string): number {
 function parseTimeToSeconds(timeStr: string): number {
   if (!timeStr) return 0;
   const parts = timeStr.split(':').map(Number);
-  if (parts.length === 2) {
-    return parts[0] * 60 + parts[1]; // mm:ss
-  }
-  if (parts.length === 3) {
-    return parts[0] * 3600 + parts[1] * 60 + parts[2]; // hh:mm:ss
-  }
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   return parseFloat(timeStr) || 0;
+}
+
+function triggerBrowserDownload(url: string, filename: string, revokeObjectUrl = false): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  if (revokeObjectUrl) {
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
 }
 
 async function performDownload(
   item: DownloadQueueItem,
-  get: () => DownloadStore,
-  set: (fn: (s: DownloadStore) => Partial<DownloadStore>) => void
+  get: () => DownloadStore
 ) {
   const { track } = item;
+  const controller = new AbortController();
+  activeControllers.set(item.id, controller);
 
   try {
     let downloadUrl: string;
+    let isServerPrepared = false;
 
     if (track.source === 'youtube' && track.videoId) {
-      // 1. Start server-side download job
       const startRes = await fetch(`${api.baseUrl}/api/downloads/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ videoId: track.videoId }),
+        signal: controller.signal,
       });
       if (!startRes.ok) {
         let errMessage = 'Failed to start server-side download';
@@ -219,22 +269,26 @@ async function performDownload(
         throw new Error(errMessage);
       }
       const { jobId } = await startRes.json();
+      activeJobIds.set(item.id, jobId);
 
-      // 2. Listen to progress via Server-Sent Events (SSE)
       await new Promise<void>((resolve, reject) => {
         const eventSource = new EventSource(`${api.baseUrl}/api/downloads/progress/${jobId}`);
-        
-        const checkInterval = setInterval(() => {
-          const currentItem = get().queue.find((d) => d.id === item.id);
-          if (!currentItem || currentItem.status === 'paused') {
-            eventSource.close();
-            clearInterval(checkInterval);
-            if (!currentItem) {
-              fetch(`${api.baseUrl}/api/downloads/cancel/${jobId}`, { method: 'DELETE' }).catch(() => {});
-            }
-            reject(new Error('Download cancelled or paused'));
-          }
-        }, 1000);
+
+        const cleanup = () => {
+          eventSource.close();
+          controller.signal.removeEventListener('abort', onAbort);
+        };
+
+        const onAbort = () => {
+          cleanup();
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+
+        if (controller.signal.aborted) {
+          onAbort();
+          return;
+        }
+        controller.signal.addEventListener('abort', onAbort, { once: true });
 
         eventSource.onmessage = (event) => {
           try {
@@ -244,100 +298,68 @@ async function performDownload(
               const eta = parseTimeToSeconds(data.eta);
               get().updateProgress(item.id, data.progress, speed, eta);
             } else if (data.status === 'completed') {
-              eventSource.close();
-              clearInterval(checkInterval);
+              cleanup();
               resolve();
             } else if (data.status === 'failed') {
-              eventSource.close();
-              clearInterval(checkInterval);
+              cleanup();
               reject(new Error(data.error || 'Download failed on server'));
             }
-          } catch (err) {
-            // Ignore parse errors
-          }
+          } catch {}
         };
 
         eventSource.onerror = () => {
-          eventSource.close();
-          clearInterval(checkInterval);
+          cleanup();
           reject(new Error('SSE progress connection lost'));
         };
       });
 
       downloadUrl = `${api.baseUrl}/api/downloads/file/${jobId}?name=${encodeURIComponent(`${track.artist} - ${track.title}.m4a`)}`;
+      isServerPrepared = true;
     } else if (track.source === 'local' && track.filePath) {
       downloadUrl = `${api.baseUrl}/api/download/single/${encodeURIComponent(track.filePath)}?name=${encodeURIComponent(`${track.artist} - ${track.title}`)}`;
+      isServerPrepared = true;
     } else if (track.streamUrl) {
       downloadUrl = track.streamUrl;
     } else {
       throw new Error('No download source available');
     }
 
-    const response = await fetch(downloadUrl);
-    if (!response.ok) throw new Error(`Download stream failed: ${response.status}`);
+    if (controller.signal.aborted) return;
 
-    const contentLength = response.headers.get('content-length');
-    const totalSize = contentLength ? parseInt(contentLength, 10) : 0;
+    const ext = track.source === 'youtube' ? 'm4a' : 'mp3';
+    const filename = `${track.artist} - ${track.title}.${ext}`;
 
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error('Unable to read download body');
-
-    const chunks: Uint8Array[] = [];
-    let receivedBytes = 0;
-    const startTime = Date.now();
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      const currentItem = get().queue.find((d) => d.id === item.id);
-      if (!currentItem || currentItem.status === 'paused') {
-        reader.cancel();
-        return;
-      }
-
-      chunks.push(value);
-      receivedBytes += value.length;
-
-      if (totalSize > 0) {
-        const progress = Math.round((receivedBytes / totalSize) * 100);
-        const elapsed = (Date.now() - startTime) / 1000;
-        const speed = elapsed > 0 ? receivedBytes / elapsed : 0;
-        const remaining = totalSize - receivedBytes;
-        const eta = speed > 0 ? remaining / speed : 0;
-        get().updateProgress(item.id, progress, speed, eta);
-      } else {
-        get().updateProgress(item.id, -1, 0, 0);
-      }
-    }
-
-    const blob = new Blob(chunks as BlobPart[]);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${track.artist} - ${track.title}.${track.source === 'youtube' ? 'm4a' : 'mp3'}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
-    get().markComplete(item.id);
-  } catch (error: any) {
-    const errMsg = error?.message || 'Download failed';
-    const currentItem = get().queue.find((d) => d.id === item.id);
-    if (currentItem && currentItem.status === 'paused') {
-      // Do not retry or mark as failed if it was explicitly paused
+    // Server-prepared files carry Content-Disposition attachment headers — hand them straight to
+    // the browser download manager instead of buffering the full audio file in JS RAM.
+    if (isServerPrepared) {
+      triggerBrowserDownload(downloadUrl, filename, false);
+      get().markComplete(item.id);
       return;
     }
-    if (currentItem && currentItem.retryCount < 3) {
+
+    const response = await fetch(downloadUrl, { signal: controller.signal });
+    if (!response.ok) throw new Error(`Download stream failed: ${response.status}`);
+
+    const blob = await response.blob();
+    if (controller.signal.aborted) return;
+
+    const objectUrl = URL.createObjectURL(blob);
+    triggerBrowserDownload(objectUrl, filename, true);
+    get().markComplete(item.id);
+  } catch (error: any) {
+    if (controller.signal.aborted || error?.name === 'AbortError') {
+      return;
+    }
+    const errMsg = error?.message || 'Download failed';
+    const currentItem = get().queue.find((d) => d.id === item.id);
+    if (!currentItem || currentItem.status === 'paused') return;
+    if (currentItem.retryCount < 3) {
       get().retry(item.id);
     } else {
       get().markFailed(item.id, errMsg);
     }
   }
 }
-
-// ─── Selectors (prevent unnecessary re-renders) ─────────────────────
 
 export const selectActiveDownloads = (state: DownloadStore) =>
   state.queue.filter((d) => d.status === 'active');

@@ -1,7 +1,8 @@
-import fs from 'fs';
+import fsPromises from 'fs/promises';
 import path from 'path';
 import vm from 'vm';
 import { getCacheDir } from '../utils/paths';
+import { fetchWithTimeout } from '../utils/http';
 
 const CACHE_DIR = getCacheDir('cipher');
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -193,8 +194,10 @@ const STS_PATTERNS = [
 const PLAYER_HASH_REGEX = /\\?\/s\\?\/player\\?\/([a-zA-Z0-9_-]+)\\?\/|jsUrl['":\s]+[^"']*?\/player\/([a-f0-9]+)\/|player_ias\.vflset\/[^/]+\/([a-f0-9]+)\//;
 
 let activeContext: vm.Context | null = null;
+let activeContextTimestamp = 0;
 let currentHash: string | null = null;
 let signatureTimestamp: number = 20613; // Fallback default
+let initPromise: Promise<void> | null = null;
 
 // Helpers for caching
 function getCacheFilePath(hash: string): string {
@@ -207,7 +210,7 @@ function getMetaFilePath(): string {
 
 async function fetchPlayerHash(): Promise<string | null> {
   try {
-    const res = await fetch('https://www.youtube.com/iframe_api');
+    const res = await fetchWithTimeout('https://www.youtube.com/iframe_api', {}, 8000);
     if (!res.ok) throw new Error(`HTTP error ${res.status}`);
     const body = await res.text();
     const match = PLAYER_HASH_REGEX.exec(body);
@@ -224,13 +227,24 @@ async function downloadPlayerJs(hash: string): Promise<string | null> {
   const url = `https://www.youtube.com/s/player/${hash}/player_ias.vflset/en_GB/base.js`;
   try {
     console.log(`[cipherDeobfuscator] Downloading player base.js from ${url}...`);
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url, {}, 15000);
     if (!res.ok) throw new Error(`HTTP error ${res.status}`);
     return await res.text();
   } catch (err: any) {
     console.error(`[cipherDeobfuscator] Failed to download player base.js for hash ${hash}:`, err.message);
   }
   return null;
+}
+
+async function pruneOldPlayerFiles(keepHash: string): Promise<void> {
+  try {
+    const files = await fsPromises.readdir(CACHE_DIR);
+    await Promise.all(
+      files
+        .filter((f) => f.startsWith('player_') && f.endsWith('.js') && f !== `player_${keepHash}.js`)
+        .map((f) => fsPromises.unlink(path.join(CACHE_DIR, f)).catch(() => {}))
+    );
+  } catch {}
 }
 
 function extractSignatureTimestamp(playerJs: string, hash: string): number {
@@ -313,184 +327,189 @@ function extractNFunctionInfo(playerJs: string, hash: string) {
 }
 
 async function initDeobfuscator(forceRefresh = false): Promise<void> {
-  if (activeContext && currentHash && !forceRefresh) {
+  const isExpired = activeContextTimestamp > 0 && Date.now() - activeContextTimestamp >= CACHE_TTL_MS;
+  if (activeContext && currentHash && !forceRefresh && !isExpired) {
     return;
   }
 
-  let hash = currentHash;
-  let cachedJs: string | null = null;
-  const metaPath = getMetaFilePath();
+  if (initPromise && !forceRefresh) {
+    return initPromise;
+  }
 
-  // Read meta if exists to find current cached player
-  if (!forceRefresh && fs.existsSync(metaPath)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      if (meta && meta.hash && meta.timestamp && (Date.now() - meta.timestamp < CACHE_TTL_MS)) {
-        const cacheFilePath = getCacheFilePath(meta.hash);
-        if (fs.existsSync(cacheFilePath)) {
+  const run = (async () => {
+    let hash = currentHash;
+    let cachedJs: string | null = null;
+    const metaPath = getMetaFilePath();
+
+    if (!forceRefresh) {
+      try {
+        const metaRaw = await fsPromises.readFile(metaPath, 'utf8');
+        const meta = JSON.parse(metaRaw);
+        if (meta && meta.hash && meta.timestamp && Date.now() - meta.timestamp < CACHE_TTL_MS) {
+          const cacheFilePath = getCacheFilePath(meta.hash);
+          cachedJs = await fsPromises.readFile(cacheFilePath, 'utf8');
           hash = meta.hash;
-          cachedJs = fs.readFileSync(cacheFilePath, 'utf8');
           signatureTimestamp = meta.signatureTimestamp || 20613;
           console.log(`[cipherDeobfuscator] Cache hit: Using player JS hash ${hash}`);
         }
+      } catch {}
+    }
+
+    if (!cachedJs) {
+      hash = await fetchPlayerHash();
+      if (!hash) {
+        console.warn('[cipherDeobfuscator] Failed to fetch player hash. Trying to use last known hash.');
+        hash = Object.keys(KNOWN_PLAYER_CONFIGS)[0];
       }
-    } catch (err) {
-      console.warn('[cipherDeobfuscator] Failed to read meta file:', err);
-    }
-  }
 
-  if (!cachedJs) {
-    hash = await fetchPlayerHash();
-    if (!hash) {
-      console.warn('[cipherDeobfuscator] Failed to fetch player hash. Trying to use last known hash.');
-      hash = Object.keys(KNOWN_PLAYER_CONFIGS)[0];
-    }
-
-    const cacheFilePath = getCacheFilePath(hash);
-    if (!forceRefresh && fs.existsSync(cacheFilePath)) {
-      cachedJs = fs.readFileSync(cacheFilePath, 'utf8');
-      signatureTimestamp = 20613;
-      console.log(`[cipherDeobfuscator] Found player on disk for hash ${hash}`);
-    } else {
-      cachedJs = await downloadPlayerJs(hash);
+      const cacheFilePath = getCacheFilePath(hash);
+      if (!forceRefresh) {
+        try {
+          cachedJs = await fsPromises.readFile(cacheFilePath, 'utf8');
+          signatureTimestamp = 20613;
+          console.log(`[cipherDeobfuscator] Found player on disk for hash ${hash}`);
+        } catch {}
+      }
       if (!cachedJs) {
-        throw new Error(`Failed to retrieve player JS for hash ${hash}`);
-      }
-      fs.writeFileSync(cacheFilePath, cachedJs, 'utf8');
-    }
-  }
-
-  currentHash = hash!;
-  signatureTimestamp = extractSignatureTimestamp(cachedJs, currentHash);
-
-  const sigInfo = extractSigFunctionInfo(cachedJs, currentHash);
-  const nFuncInfo = extractNFunctionInfo(cachedJs, currentHash);
-
-  console.log(`[cipherDeobfuscator] Extracted info for player ${currentHash}:`);
-  console.log(`  sigInfo:`, sigInfo ? `name=${sigInfo.name}, isHardcoded=${sigInfo.isHardcoded}` : 'NOT FOUND');
-  console.log(`  nFuncInfo:`, nFuncInfo ? `name=${nFuncInfo.name}, isHardcoded=${nFuncInfo.isHardcoded}` : 'NOT FOUND');
-  console.log(`  signatureTimestamp: ${signatureTimestamp}`);
-
-  const exports: string[] = [];
-
-  if (sigInfo) {
-    if (sigInfo.jsExpression) {
-      const expr = sigInfo.jsExpression.replace(/INPUT/g, "sig");
-      exports.push(`window._cipherSigFunc = function(sig) { try { return ${expr}; } catch(e) { return null; } };`);
-    } else if (sigInfo.name) {
-      const sigConstArgs = (sigInfo as any).constantArgs || (sigInfo.constantArg !== null ? [sigInfo.constantArg] : null);
-      const preprocessFunc = (sigInfo as any).preprocessFunc;
-      const preprocessArgs = (sigInfo as any).preprocessArgs;
-
-      if (sigConstArgs && preprocessFunc && preprocessArgs) {
-        const mainArgsStr = sigConstArgs.join(", ");
-        const prepArgsStr = preprocessArgs.join(", ");
-        exports.push(`window._cipherSigFunc = function(sig) { return ${sigInfo.name}(${mainArgsStr}, ${preprocessFunc}(${prepArgsStr}, sig)); };`);
-      } else if (sigConstArgs) {
-        const argsStr = sigConstArgs.join(", ");
-        exports.push(`window._cipherSigFunc = function(sig) { return ${sigInfo.name}(${argsStr}, sig); };`);
-      } else {
-        exports.push(`window._cipherSigFunc = typeof ${sigInfo.name} !== 'undefined' ? ${sigInfo.name} : null;`);
+        cachedJs = await downloadPlayerJs(hash);
+        if (!cachedJs) {
+          throw new Error(`Failed to retrieve player JS for hash ${hash}`);
+        }
+        await fsPromises.mkdir(CACHE_DIR, { recursive: true });
+        await fsPromises.writeFile(cacheFilePath, cachedJs, 'utf8');
       }
     }
-  }
 
-  if (nFuncInfo) {
-    if (nFuncInfo.jsExpression) {
-      const expr = nFuncInfo.jsExpression.replace(/INPUT/g, "n");
-      exports.push(`window._nTransformFunc = function(n) { try { return ${expr}; } catch(e) { return n; } };`);
-    } else if (nFuncInfo.name) {
-      const nConstArgs = (nFuncInfo as any).constantArgs;
-      if (nConstArgs && nConstArgs.length > 0) {
-        const argsStr = nConstArgs.join(", ");
-        exports.push(`window._nTransformFunc = function(n) { return ${nFuncInfo.name}(${argsStr}, n); };`);
-      } else {
-        const nExpr = nFuncInfo.arrayIndex !== null ? `${nFuncInfo.name}[${nFuncInfo.arrayIndex}]` : nFuncInfo.name;
-        exports.push(`window._nTransformFunc = typeof ${nFuncInfo.name} !== 'undefined' ? ${nExpr} : null;`);
-      }
-    }
-  }
+    currentHash = hash!;
+    signatureTimestamp = extractSignatureTimestamp(cachedJs, currentHash);
 
-  const exportCode = "; " + exports.join(" ");
-  const injectionPoint = "})(_yt_player);";
-  let modifiedJs = modifiedJsText(cachedJs, injectionPoint, exportCode);
+    const sigInfo = extractSigFunctionInfo(cachedJs, currentHash);
+    const nFuncInfo = extractNFunctionInfo(cachedJs, currentHash);
 
-  const contextObject: any = {
-    window: {},
-    self: {},
-    location: {
-      hostname: 'www.youtube.com',
-      href: 'https://www.youtube.com/',
-      protocol: 'https:',
-      origin: 'https://www.youtube.com'
-    },
-    navigator: {
-      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-    },
-    document: {
-      currentScript: { src: 'base.js' }
-    },
-    _yt_player: {},
-    XMLHttpRequest: Object.assign(
-      function() {},
-      {
-        prototype: {
-          fetch: function(a: any, b: any, c: any) {}
+    console.log(`[cipherDeobfuscator] Extracted info for player ${currentHash}:`);
+    console.log(`  sigInfo:`, sigInfo ? `name=${sigInfo.name}, isHardcoded=${sigInfo.isHardcoded}` : 'NOT FOUND');
+    console.log(`  nFuncInfo:`, nFuncInfo ? `name=${nFuncInfo.name}, isHardcoded=${nFuncInfo.isHardcoded}` : 'NOT FOUND');
+    console.log(`  signatureTimestamp: ${signatureTimestamp}`);
+
+    const exports: string[] = [];
+
+    if (sigInfo) {
+      if (sigInfo.jsExpression) {
+        const expr = sigInfo.jsExpression.replace(/INPUT/g, () => 'sig');
+        exports.push(`window._cipherSigFunc = function(sig) { try { return ${expr}; } catch(e) { return null; } };`);
+      } else if (sigInfo.name) {
+        const sigConstArgs = (sigInfo as any).constantArgs || (sigInfo.constantArg !== null ? [sigInfo.constantArg] : null);
+        const preprocessFunc = (sigInfo as any).preprocessFunc;
+        const preprocessArgs = (sigInfo as any).preprocessArgs;
+
+        if (sigConstArgs && preprocessFunc && preprocessArgs) {
+          const mainArgsStr = sigConstArgs.join(', ');
+          const prepArgsStr = preprocessArgs.join(', ');
+          exports.push(`window._cipherSigFunc = function(sig) { return ${sigInfo.name}(${mainArgsStr}, ${preprocessFunc}(${prepArgsStr}, sig)); };`);
+        } else if (sigConstArgs) {
+          const argsStr = sigConstArgs.join(', ');
+          exports.push(`window._cipherSigFunc = function(sig) { return ${sigInfo.name}(${argsStr}, sig); };`);
+        } else {
+          exports.push(`window._cipherSigFunc = typeof ${sigInfo.name} !== 'undefined' ? ${sigInfo.name} : null;`);
         }
       }
-    ),
-    console: {
-      log: () => {},
-      warn: () => {},
-      error: () => {}
-    },
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    process: null,
-    require: null,
-    module: null,
-    Buffer: null,
-    global: null
-  };
-  contextObject.window = contextObject;
-  contextObject.self = contextObject;
+    }
 
-  console.log(`[cipherDeobfuscator] Compiling player in VM script...`);
-  const context = vm.createContext(contextObject, {
-    codeGeneration: { strings: false, wasm: false }
-  });
-  const script = new vm.Script(modifiedJs);
-  script.runInContext(context, { timeout: 5000 });
+    if (nFuncInfo) {
+      if (nFuncInfo.jsExpression) {
+        const expr = nFuncInfo.jsExpression.replace(/INPUT/g, () => 'n');
+        exports.push(`window._nTransformFunc = function(n) { try { return ${expr}; } catch(e) { return n; } };`);
+      } else if (nFuncInfo.name) {
+        const nConstArgs = (nFuncInfo as any).constantArgs;
+        if (nConstArgs && nConstArgs.length > 0) {
+          const argsStr = nConstArgs.join(', ');
+          exports.push(`window._nTransformFunc = function(n) { return ${nFuncInfo.name}(${argsStr}, n); };`);
+        } else {
+          const nExpr = nFuncInfo.arrayIndex !== null ? `${nFuncInfo.name}[${nFuncInfo.arrayIndex}]` : nFuncInfo.name;
+          exports.push(`window._nTransformFunc = typeof ${nFuncInfo.name} !== 'undefined' ? ${nExpr} : null;`);
+        }
+      }
+    }
 
-  // Brute force discovery scan
-  if (!contextObject._nTransformFunc) {
-    console.log(`[cipherDeobfuscator] nFunc not found via regex/config. Starting brute-force scan...`);
-    const testInput = "KdrqFlzJXl9EcCwlmEy";
-    for (const key of Object.keys(contextObject)) {
-      try {
-        const fn = contextObject[key];
-        if (typeof fn === 'function' && fn.length === 1) {
-          const res = fn(testInput);
-          if (typeof res === 'string' && res !== testInput && /^[a-zA-Z0-9_-]+$/.test(res) && res.length >= 5) {
-            console.log(`[cipherDeobfuscator] Discovered n-transform function via brute-force: ${key} -> ${res}`);
-            contextObject._nTransformFunc = fn;
-            break;
+    const exportCode = '; ' + exports.join(' ');
+    const injectionPoint = '})(_yt_player);';
+    const modifiedJs = modifiedJsText(cachedJs, injectionPoint, exportCode);
+
+    const noop = () => 0;
+    const contextObject: any = {
+      window: {},
+      self: {},
+      location: {
+        hostname: 'www.youtube.com',
+        href: 'https://www.youtube.com/',
+        protocol: 'https:',
+        origin: 'https://www.youtube.com',
+      },
+      navigator: {
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+      document: {
+        currentScript: { src: 'base.js' },
+      },
+      _yt_player: {},
+      XMLHttpRequest: Object.assign(
+        function() {},
+        {
+          prototype: {
+            fetch: function(_a: any, _b: any, _c: any) {},
+          },
+        }
+      ),
+      console: {
+        log: () => {},
+        warn: () => {},
+        error: () => {},
+      },
+      setTimeout: noop,
+      clearTimeout: () => {},
+      setInterval: noop,
+      clearInterval: () => {},
+      process: null,
+      require: null,
+      module: null,
+      Buffer: null,
+      global: null,
+    };
+    contextObject.window = contextObject;
+    contextObject.self = contextObject;
+
+    console.log(`[cipherDeobfuscator] Compiling player in VM script...`);
+    const context = vm.createContext(contextObject, {
+      codeGeneration: { strings: false, wasm: false },
+    });
+    const script = new vm.Script(modifiedJs);
+    script.runInContext(context, { timeout: 5000 });
+
+    if (!contextObject._nTransformFunc) {
+      console.log(`[cipherDeobfuscator] nFunc not found via regex/config. Starting brute-force scan...`);
+      const testInput = 'KdrqFlzJXl9EcCwlmEy';
+      for (const key of Object.keys(contextObject)) {
+        try {
+          const fn = contextObject[key];
+          if (typeof fn === 'function' && fn.length === 1) {
+            const res = fn(testInput);
+            if (typeof res === 'string' && res !== testInput && /^[a-zA-Z0-9_-]+$/.test(res) && res.length >= 5) {
+              console.log(`[cipherDeobfuscator] Discovered n-transform function via brute-force: ${key} -> ${res}`);
+              contextObject._nTransformFunc = fn;
+              break;
+            }
           }
-        }
-      } catch (e) {}
+        } catch {}
+      }
     }
-  }
 
-  if (!contextObject._cipherSigFunc) {
-    console.log(`[cipherDeobfuscator] sigFunc not found via regex/config. Starting brute-force scan...`);
-    const testSig = "obfuscated_sig_test_123456789_abcdef";
-    for (const key of Object.keys(contextObject)) {
-      try {
-        const fn = contextObject[key];
-        if (typeof fn === 'function') {
-          if (fn.length === 1) {
+    if (!contextObject._cipherSigFunc) {
+      console.log(`[cipherDeobfuscator] sigFunc not found via regex/config. Starting brute-force scan...`);
+      const testSig = 'obfuscated_sig_test_123456789_abcdef';
+      for (const key of Object.keys(contextObject)) {
+        try {
+          const fn = contextObject[key];
+          if (typeof fn === 'function' && fn.length === 1) {
             const res = fn(testSig);
             if (typeof res === 'string' && res !== testSig && /^[a-zA-Z0-9_-]+$/.test(res) && res.length >= 20) {
               console.log(`[cipherDeobfuscator] Discovered 1-arg signature function via brute-force: ${key}`);
@@ -498,29 +517,41 @@ async function initDeobfuscator(forceRefresh = false): Promise<void> {
               break;
             }
           }
-        }
-      } catch (e) {}
+        } catch {}
+      }
     }
-  }
 
-  activeContext = context;
+    activeContext = context;
+    activeContextTimestamp = Date.now();
 
-  try {
-    fs.writeFileSync(metaPath, JSON.stringify({
-      hash: currentHash,
-      timestamp: Date.now(),
-      signatureTimestamp
-    }), 'utf8');
-  } catch (err) {
-    console.warn('[cipherDeobfuscator] Failed to save meta file:', err);
-  }
+    try {
+      await fsPromises.mkdir(CACHE_DIR, { recursive: true });
+      await fsPromises.writeFile(
+        metaPath,
+        JSON.stringify({
+          hash: currentHash,
+          timestamp: activeContextTimestamp,
+          signatureTimestamp,
+        }),
+        'utf8'
+      );
+      await pruneOldPlayerFiles(currentHash);
+    } catch (err) {
+      console.warn('[cipherDeobfuscator] Failed to save meta file:', err);
+    }
 
-  console.log(`[cipherDeobfuscator] Player initialization completed successfully.`);
+    console.log(`[cipherDeobfuscator] Player initialization completed successfully.`);
+  })();
+
+  initPromise = run.finally(() => {
+    if (initPromise === run) initPromise = null;
+  });
+  return initPromise;
 }
 
 function modifiedJsText(cachedJs: string, injectionPoint: string, exportCode: string): string {
   if (cachedJs.includes(injectionPoint)) {
-    return cachedJs.replace(injectionPoint, `${exportCode} })(_yt_player);`);
+    return cachedJs.replace(injectionPoint, () => `${exportCode} })(_yt_player);`);
   } else {
     return cachedJs + "\n" + exportCode;
   }
@@ -593,6 +624,7 @@ export async function transformNParamInUrl(url: string): Promise<string> {
 export async function forceReloadPlayer(): Promise<void> {
   console.log('[cipherDeobfuscator] Forcing reload of player base.js...');
   activeContext = null;
+  activeContextTimestamp = 0;
   currentHash = null;
   await initDeobfuscator(true);
 }

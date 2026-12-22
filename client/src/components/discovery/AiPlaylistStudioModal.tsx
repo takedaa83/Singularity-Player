@@ -5,7 +5,7 @@
  */
 
 import React, { useState } from 'react';
-import { X, Sparkles, Play, Plus, Check, Sliders, Activity, Zap, RefreshCw, BookmarkPlus, Info, Compass, Lock, Unlock, Network, ArrowRight } from 'lucide-react';
+import { X, Sparkles, Play, Plus, Check, Sliders, Activity, Zap, RefreshCw, BookmarkPlus, Info, Compass, Lock, Unlock, Network, ArrowRight, Disc } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { useToast } from '../../hooks/useToast';
@@ -56,10 +56,10 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
 
   const [isSaved, setIsSaved] = useState(false);
 
-  const handleGenerate = () => {
+  const handleGenerate = (overrideMode?: PlaylistMode) => {
     const result = aiPlaylistStudioService.generatePlaylist(queue, {
       prompt,
-      mode,
+      mode: overrideMode ?? mode,
       energyCurve,
       trackCount,
       discoveryLevel,
@@ -166,7 +166,11 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
           ].map((m) => (
             <button
               key={m.id}
-              onClick={() => { setMode(m.id as PlaylistMode); handleGenerate(); }}
+              onClick={() => {
+                const nextMode = m.id as PlaylistMode;
+                setMode(nextMode);
+                handleGenerate(nextMode);
+              }}
               className={`px-3 py-1.5 rounded-xl border text-xs font-semibold shrink-0 transition-all ${
                 mode === m.id
                   ? 'bg-amber-500/20 border-amber-500 text-amber-300'
@@ -252,7 +256,7 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
 
             {/* Synthesize Button */}
             <button
-              onClick={handleGenerate}
+              onClick={() => handleGenerate()}
               className="w-full py-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-[0.98] transition-all"
             >
               <RefreshCw className="w-4 h-4" /> Regenerate Playlist
@@ -266,16 +270,15 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
                 {/* Playlist Summary & Statistical Confidence Bar */}
                 <div className="p-4 rounded-xl bg-black/50 border border-neutral-800 flex flex-col gap-4">
                   <div className="flex items-center gap-4">
-                    <div
-                      className="w-16 h-16 rounded-lg overflow-hidden shrink-0 shadow-md"
-                      dangerouslySetInnerHTML={{
-                        __html: (generatedPlaylist.coverSvg || '')
-                          .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-                          .replace(/on\w+="[^"]*"/gi, '')
-                          .replace(/on\w+='[^']*'/gi, '')
-                          .replace(/javascript:/gi, '')
-                      }}
-                    />
+                    <div className="w-16 h-16 rounded-lg overflow-hidden shrink-0 shadow-md bg-neutral-900">
+                      {generatedPlaylist.coverSvg ? (
+                        <img
+                          src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(generatedPlaylist.coverSvg)}`}
+                          alt={generatedPlaylist.title}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : null}
+                    </div>
                     <div className="flex flex-col min-w-0 flex-1">
                       <span className="text-[10px] font-mono text-amber-400 uppercase tracking-wider">Mode: {mode.replace('_', ' ')}</span>
                       <h3 className="text-base font-bold text-white truncate">{generatedPlaylist.title}</h3>
@@ -317,7 +320,13 @@ export const AiPlaylistStudioModal: React.FC<AiPlaylistStudioModalProps> = ({
                             {rec.locked ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Unlock className="w-3.5 h-3.5" />}
                           </button>
                           <span className="w-4 text-center font-mono text-neutral-500 text-[11px]">{idx + 1}</span>
-                          <img src={api.coverUrl(rec.track.coverArtUrl || (rec.track as any).coverUrl, rec.track.videoId) || '/icons.svg'} alt={rec.track.title} className="w-8 h-8 rounded object-cover" />
+                          {api.coverUrl(rec.track.coverArtUrl || (rec.track as any).coverUrl, rec.track.videoId) ? (
+                            <img src={api.coverUrl(rec.track.coverArtUrl || (rec.track as any).coverUrl, rec.track.videoId)!} alt={rec.track.title} loading="lazy" decoding="async" className="w-8 h-8 rounded object-cover" />
+                          ) : (
+                            <div className="w-8 h-8 rounded bg-neutral-800 flex items-center justify-center text-neutral-500 shrink-0">
+                              <Disc className="w-4 h-4" />
+                            </div>
+                          )}
                           <div className="flex flex-col min-w-0">
                             <span className="font-semibold truncate">{rec.track.title}</span>
                             <span className="text-[10px] text-neutral-400 truncate">{rec.track.artist}</span>

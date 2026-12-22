@@ -16,11 +16,9 @@
  */
 
 import { audioEngine } from '../hooks/useAudioEngine';
-import { stemSeparatorService } from './stemSeparatorService';
 import { aiPitchCorrectionService } from './aiPitchCorrectionService';
 import { calculateAiMasteringCurve } from './aiMasteringService';
 import { generateAiSongSuggestions } from './aiRecommendationService';
-import { ambientSoundService } from './ambientSoundService';
 import { analyzeAudioBuffer, LoudnessAnalysis } from '../utils/audioAnalyzer';
 import { Track } from '../types';
 import { api } from '../utils/api';
@@ -85,10 +83,18 @@ class SingularityEngine {
   private lastFpsCalc = performance.now();
   private cpuRenderBudgetMs = 0;
 
-  // ── Predictive Cache ──
+  // ── Predictive Cache (bounded LRU) ──
+  private readonly maxPrefetched = 250;
   private prefetchedUrls = new Set<string>();
+  private prefetchedCovers = new Set<string>();
   private prefetchQueue: string[] = [];
   private isPrefetching = false;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // ── Lazy Telemetry Loop State ──
+  private rafId: number | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private subscriberCount = 0;
 
   // ── Real-Time Audio Metric Averages ──
   private smoothedRms = 0;
@@ -96,7 +102,7 @@ class SingularityEngine {
   private smoothedLufs = -14;
 
   /**
-   * Initializes the Singularity Master Pipeline
+   * Initializes the Singularity Master Pipeline (telemetry loop starts lazily on subscribe)
    */
   public async initialize(): Promise<void> {
     if (this.isInitialized) return;
@@ -110,30 +116,82 @@ class SingularityEngine {
       }
 
       this.isInitialized = true;
-      this.startTelemetryLoop();
-      console.log(`[SingularityEngine v${this.version}] Master Engine Online & DSP Telemetry Active`);
+      if (this.subscriberCount > 0) {
+        this.startTelemetryLoop();
+      }
+      console.log(`[SingularityEngine v${this.version}] Master Engine Online (lazy telemetry)`);
     } catch (err) {
       console.error('[SingularityEngine] Initialization failed:', err);
     }
   }
 
   /**
-   * Continuous high-efficiency RAF loop computing spectral and performance telemetry
+   * Retain telemetry loop while a diagnostic consumer (e.g. Settings/Console) is mounted.
+   */
+  public retainTelemetry(): () => void {
+    this.subscriberCount++;
+    if (this.isInitialized && this.subscriberCount === 1) {
+      this.startTelemetryLoop();
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.subscriberCount = Math.max(0, this.subscriberCount - 1);
+      if (this.subscriberCount === 0) {
+        this.stopTelemetryLoop();
+      }
+    };
+  }
+
+  public stopTelemetryLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  public destroy(): void {
+    this.stopTelemetryLoop();
+    if (this.drainTimer !== null) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
+    this.subscriberCount = 0;
+    this.isInitialized = false;
+  }
+
+  /**
+   * Lazy RAF loop — runs only while playback is active, tab is visible, AND a consumer is mounted
    */
   private startTelemetryLoop = () => {
+    if (this.rafId !== null || this.idleTimer !== null) return;
+
     const loop = () => {
-      // Throttle and sleep when playback is paused or tab is hidden to conserve CPU
+      this.rafId = null;
+      this.idleTimer = null;
+      if (this.subscriberCount === 0) return;
+
       const isPlaying = usePlayerStore.getState().isPlaying;
       if (!isPlaying || document.hidden) {
         this.smoothedRms = 0;
         this.smoothedPeak = 0;
         this.isBeat = false;
-        setTimeout(loop, 250);
+        this.idleTimer = setTimeout(() => {
+          this.idleTimer = null;
+          if (this.subscriberCount > 0) {
+            this.rafId = requestAnimationFrame(loop);
+          }
+        }, 250);
         return;
       }
 
       const now = performance.now();
-      const startWork = performance.now();
+      const startWork = now;
 
       // FPS Calculation
       this.frameCount++;
@@ -159,10 +217,10 @@ class SingularityEngine {
       }
 
       this.cpuRenderBudgetMs = performance.now() - startWork;
-      requestAnimationFrame(loop);
+      this.rafId = requestAnimationFrame(loop);
     };
 
-    requestAnimationFrame(loop);
+    this.rafId = requestAnimationFrame(loop);
   };
 
   /**
@@ -251,6 +309,14 @@ class SingularityEngine {
    * Predictive Pre-Caching & Queue Acceleration:
    * Pre-fetches stream audio and metadata for upcoming tracks in the queue.
    */
+  private trackBoundedSet(set: Set<string>, key: string) {
+    if (set.size >= this.maxPrefetched) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    set.add(key);
+  }
+
   public prefetchUpcomingTracks(queue: Track[], currentIndex: number) {
     if (!queue || !queue.length) return;
 
@@ -259,12 +325,16 @@ class SingularityEngine {
       if (!track) continue;
 
       if (track.coverArtUrl) {
-        const coverImg = new Image();
-        coverImg.src = api.coverUrl(track.coverArtUrl, track.videoId) || '';
+        const resolvedCover = api.coverUrl(track.coverArtUrl, track.videoId);
+        if (resolvedCover && !this.prefetchedCovers.has(resolvedCover)) {
+          this.trackBoundedSet(this.prefetchedCovers, resolvedCover);
+          const coverImg = new Image();
+          coverImg.src = resolvedCover;
+        }
       }
 
       if (track.source === 'youtube' && track.videoId && !this.prefetchedUrls.has(track.videoId)) {
-        this.prefetchedUrls.add(track.videoId);
+        this.trackBoundedSet(this.prefetchedUrls, track.videoId);
         this.prefetchQueue.push(track.videoId);
       }
     }
@@ -279,16 +349,15 @@ class SingularityEngine {
     try {
       const nextBatch = this.prefetchQueue.splice(0, 3);
       if (nextBatch.length > 0) {
-        await fetch(`${api.baseUrl}/api/yt/prefetch`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ videoIds: nextBatch })
-        }).catch(() => {});
+        await api.ytPrefetch(nextBatch);
       }
     } finally {
       this.isPrefetching = false;
-      if (this.prefetchQueue.length > 0) {
-        setTimeout(() => this.drainPrefetchQueue(), 1500);
+      if (this.prefetchQueue.length > 0 && this.drainTimer === null) {
+        this.drainTimer = setTimeout(() => {
+          this.drainTimer = null;
+          this.drainPrefetchQueue();
+        }, 1500);
       }
     }
   }
@@ -344,15 +413,15 @@ class SingularityEngine {
       isBeatDetected: this.isBeat,
       prefetchedTrackCount: this.prefetchedUrls.size,
       activeSubsystems: {
-        spectralAnalyzer: true,
-        harmonicExciter: true,
-        spatialImager: true,
-        lufsGainStaging: true,
+        spectralAnalyzer: this.subscriberCount > 0,
+        harmonicExciter: false,
+        spatialImager: usePlayerStore.getState().spatialAudioEnabled,
+        lufsGainStaging: false,
         predictiveCache: this.prefetchedUrls.size > 0,
-        stemSeparator: true,
+        stemSeparator: false,
         pitchCorrection: aiPitchCorrectionService.getConfig().enabled,
-        autoMastering: true,
-        neuralRecommender: true,
+        autoMastering: false,
+        neuralRecommender: false,
       }
     };
   }

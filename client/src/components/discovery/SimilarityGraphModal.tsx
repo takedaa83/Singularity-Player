@@ -1,5 +1,5 @@
-import React from 'react';
-import { X, Network, Sparkles, Disc } from 'lucide-react';
+import React, { useMemo, useEffect } from 'react';
+import { X, Network } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
 import { generateSimilarityGraph, SimilarityGraphData } from '../../services/similarityGraphService';
 
@@ -9,11 +9,29 @@ interface SimilarityGraphModalProps {
 
 export const SimilarityGraphModal: React.FC<SimilarityGraphModalProps> = ({ onClose }) => {
   const queue = usePlayerStore((s) => s.queue);
-  const graphData: SimilarityGraphData = generateSimilarityGraph(queue);
+  const graphData: SimilarityGraphData = useMemo(() => generateSimilarityGraph(queue), [queue]);
+  const nodeMap = useMemo(() => new Map(graphData.nodes.map((n) => [n.id, n])), [graphData.nodes]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in">
-      <div className="relative w-full max-w-2xl rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6 glass-card">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Music Knowledge Similarity Graph"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-2xl rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6 glass-card"
+      >
         <button
           onClick={onClose}
           className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-white rounded-full hover:bg-neutral-800 transition-colors"
@@ -34,8 +52,8 @@ export const SimilarityGraphModal: React.FC<SimilarityGraphModalProps> = ({ onCl
           <svg viewBox="0 0 500 400" className="w-full h-full">
             {/* Draw Edges */}
             {graphData.edges.map((edge, idx) => {
-              const sourceNode = graphData.nodes.find((n) => n.id === edge.source);
-              const targetNode = graphData.nodes.find((n) => n.id === edge.target);
+              const sourceNode = nodeMap.get(edge.source);
+              const targetNode = nodeMap.get(edge.target);
               if (!sourceNode || !targetNode) return null;
 
               const midX = (sourceNode.x + targetNode.x) / 2;

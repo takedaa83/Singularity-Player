@@ -8,16 +8,20 @@
 // Tracks whether the custom localStorage URL has been validated this session.
 // Once validated (or cleared), we don't re-check until the next page load.
 let _customUrlValidated = false;
+let _cachedBaseUrl: string | null = null;
 
 export function getApiBaseUrl(): string {
+  if (_cachedBaseUrl !== null) return _cachedBaseUrl;
+
   if (typeof window !== 'undefined') {
     // If running in Desktop Electron mode, ALWAYS prioritize the local in-process server
     const isElectron = !!(window as any).electronAPI?.isElectron;
     if (isElectron) {
-      if (window.location.origin && window.location.origin.startsWith('http')) {
-        return window.location.origin.replace(/\/$/, '');
-      }
-      return 'http://localhost:8000';
+      _cachedBaseUrl =
+        window.location.origin && window.location.origin.startsWith('http')
+          ? window.location.origin.replace(/\/$/, '')
+          : 'http://localhost:8000';
+      return _cachedBaseUrl;
     }
 
     const custom = localStorage.getItem('singularity_server_url');
@@ -25,15 +29,18 @@ export function getApiBaseUrl(): string {
     if (custom && custom.includes('singularity-player-backend-av2k.onrender.com')) {
       localStorage.removeItem('singularity_server_url');
     } else if (custom && custom.trim()) {
-      const trimmed = custom.trim().replace(/\/$/, '');
-      return trimmed;
+      _cachedBaseUrl = custom.trim().replace(/\/$/, '');
+      return _cachedBaseUrl;
     }
 
     if (window.location.origin && window.location.origin.startsWith('http') && !window.location.origin.includes(':5173')) {
-      return window.location.origin.replace(/\/$/, '');
+      _cachedBaseUrl = window.location.origin.replace(/\/$/, '');
+      return _cachedBaseUrl;
     }
   }
-  return (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+  const resolved: string = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+  _cachedBaseUrl = resolved;
+  return resolved;
 }
 
 /**
@@ -49,18 +56,20 @@ export async function validateAndRepairBaseUrl(): Promise<void> {
   if (!custom || !custom.trim()) return; // nothing custom to validate
 
   const trimmed = custom.trim().replace(/\/$/, '');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(`${trimmed}/api/health`, { signal: controller.signal });
-    clearTimeout(timeout);
     if (res.ok) return; // healthy, keep using it
   } catch {
     // unreachable — fall through to clear
+  } finally {
+    clearTimeout(timeout);
   }
 
   console.warn(`[API] Custom server URL unreachable, clearing: ${trimmed}`);
   localStorage.removeItem('singularity_server_url');
+  _cachedBaseUrl = null;
 }
 
 export function setApiBaseUrl(url: string): void {
@@ -70,6 +79,7 @@ export function setApiBaseUrl(url: string): void {
     } else {
       localStorage.removeItem('singularity_server_url');
     }
+    _cachedBaseUrl = null;
   }
 }
 
@@ -80,7 +90,11 @@ async function fetchJSON<T>(url: string, options?: RequestInit): Promise<T> {
   const base = getApiBaseUrl();
   const fullUrl = url.startsWith('http') ? url : `${base}${url}`;
   const isGet = !options?.method || options.method === 'GET';
-  const cacheKey = `${options?.method || 'GET'}:${fullUrl}`;
+  const normalizedHeaders = options?.headers
+    ? Array.from(new Headers(options.headers).entries()).sort(([a], [b]) => a.localeCompare(b))
+    : [];
+  const headerKey = normalizedHeaders.length > 0 ? JSON.stringify(normalizedHeaders) : '';
+  const cacheKey = `${options?.method || 'GET'}:${fullUrl}:${headerKey}`;
 
   const callerSignal = options?.signal;
   const sharedFetchOptions = { ...options };
@@ -247,7 +261,7 @@ export const api = {
 
   /** Health check */
   health(signal?: AbortSignal) {
-    return fetchJSON<{ status: string; message: string }>('/api/health', { signal });
+    return fetchJSON<{ status: string; message: string; ytdlpVersion?: string }>('/api/health', { signal });
   },
 
   /** Upload tracks (multipart form data) */

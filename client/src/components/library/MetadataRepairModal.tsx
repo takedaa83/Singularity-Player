@@ -11,11 +11,18 @@ interface MetadataRepairModalProps {
 
 export const MetadataRepairModal: React.FC<MetadataRepairModalProps> = ({ onClose }) => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
-  const queue = usePlayerStore((s) => s.queue);
   const { saveTrack } = useLibraryDB();
   const [isFixing, setIsFixing] = useState(false);
   const [isDone, setIsDone] = useState(false);
   const [fixedInfo, setFixedInfo] = useState<any>(null);
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleFixMetadata = async () => {
     if (!currentTrack) return;
@@ -40,7 +47,7 @@ export const MetadataRepairModal: React.FC<MetadataRepairModalProps> = ({ onClos
       await saveTrack(repairedTrack);
 
       // Update active queue and currentTrack in player store
-      const updatedQueue = queue.map((t) => (t.id === repairedTrack.id ? repairedTrack : t));
+      const updatedQueue = usePlayerStore.getState().queue.map((t) => (t.id === repairedTrack.id ? repairedTrack : t));
       usePlayerStore.setState({
         currentTrack: repairedTrack,
         queue: updatedQueue
@@ -52,9 +59,25 @@ export const MetadataRepairModal: React.FC<MetadataRepairModalProps> = ({ onClos
     }
   };
 
+  const coverSrc = currentTrack
+    ? api.coverUrl(
+        fixedInfo?.coverArtUrl || fixedInfo?.coverUrl || currentTrack.coverArtUrl || (currentTrack as any).coverUrl,
+        currentTrack.videoId
+      )
+    : null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
-      <div className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Metadata and Artwork Repair"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6"
+      >
         <button
           onClick={onClose}
           className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-white rounded-full hover:bg-neutral-800 transition-colors"
@@ -72,11 +95,17 @@ export const MetadataRepairModal: React.FC<MetadataRepairModalProps> = ({ onClos
 
         {currentTrack ? (
           <div className="p-4 rounded-xl bg-black/40 border border-neutral-800 flex items-center gap-4">
-            <img
-              src={api.coverUrl(fixedInfo?.coverArtUrl || fixedInfo?.coverUrl || currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId) || '/icons.svg'}
-              alt={currentTrack.title}
-              className="w-16 h-16 rounded-lg object-cover bg-neutral-800 border border-neutral-700"
-            />
+            {coverSrc ? (
+              <img
+                src={coverSrc}
+                alt={currentTrack.title}
+                className="w-16 h-16 rounded-lg object-cover bg-neutral-800 border border-neutral-700"
+              />
+            ) : (
+              <div className="w-16 h-16 rounded-lg bg-neutral-800 border border-neutral-700 flex items-center justify-center text-neutral-500">
+                <ImageIcon className="w-6 h-6" />
+              </div>
+            )}
             <div className="flex flex-col min-w-0">
               <span className="text-sm font-semibold truncate">{fixedInfo?.title || currentTrack.title}</span>
               <span className="text-xs text-neutral-400 truncate">{fixedInfo?.artist || currentTrack.artist}</span>

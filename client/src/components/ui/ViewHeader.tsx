@@ -33,7 +33,7 @@ export const ViewHeader: React.FC<ViewHeaderProps> = ({
         sx={{
           p: 1.5,
           borderRadius: `${tokens.radius.lg}px`,
-          background: `linear-gradient(135deg, ${iconColor || tokens.colors.primary}30, ${iconColor || tokens.colors.primary}10)`,
+          background: `linear-gradient(135deg, color-mix(in srgb, ${iconColor || tokens.colors.primary} 20%, transparent), color-mix(in srgb, ${iconColor || tokens.colors.primary} 6%, transparent))`,
         }}
       >
         <Icon size={22} color={iconColor || tokens.colors.primary} />

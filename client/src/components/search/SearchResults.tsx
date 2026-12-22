@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import useSWR from 'swr';
 import { useNavigate } from 'react-router-dom';
-import { Search as SearchIcon, SlidersHorizontal, ArrowUpDown, Compass, TrendingUp, Radio, Sparkles, Music, Play, Heart, Users } from 'lucide-react';
+import { Search as SearchIcon, SlidersHorizontal, ArrowUpDown, Compass, TrendingUp, Radio, Sparkles, Music, Play, Users } from 'lucide-react';
 import { Track } from '../../types';
 import { TrackCard } from './TrackCard';
 import { api } from '../../utils/api';
@@ -15,20 +15,45 @@ import { usePlayerStore } from '../../stores/playerStore';
 import { useToast } from '../../hooks/useToast';
 import { recommendationEngine } from '../../services/recommendationEngine';
 import { PlaylistGenerator, VibeType, VIBE_CONFIGS } from '../../services/playlistGenerator';
-import { useDownloadStore } from '../../stores/downloadStore';
-import { useBatchStore } from '../../stores/batchStore';
 
 interface SearchResultsProps {
   query: string;
   refreshTrigger: () => void;
 }
 
+const mapSearchItemToTrack = (item: any): Track => ({
+  id: item.id,
+  title: item.title,
+  artist: item.artist,
+  album: item.album || 'Single',
+  genre: '',
+  year: null,
+  trackNumber: null,
+  duration: item.duration || 0,
+  bitrate: item.bitrate || null,
+  sampleRate: null,
+  fileSize: 0,
+  mimeType: item.source === 'youtube' ? 'audio/mp4' : 'audio/mpeg',
+  coverArtUrl: item.coverArtUrl || null,
+  source: item.source || 'deezer',
+  streamUrl: item.streamUrl || item.previewUrl || '',
+  filePath: null,
+  addedAt: Date.now(),
+  videoId: item.videoId || undefined,
+});
+
 const fetcher = async (url: string) => {
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error('Search failed');
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error('Search failed');
+    }
+    return res.json();
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return res.json();
 };
 
 export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrigger }) => {
@@ -38,12 +63,7 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
   const playTrack = usePlayerStore((s) => s.playTrack);
   const setQueue = usePlayerStore((s) => s.setQueue);
 
-  // Redirect to Home Page if no query is active (replacing Explore tab concepts)
-  useEffect(() => {
-    if (!query) {
-      navigate('/');
-    }
-  }, [query, navigate]);
+  // Empty /search now renders the Discover hub directly (fixes broken Mobile Search tab)
 
   // Algorithmic Discovery Handlers
   const handlePlayDiscoverWeekly = useCallback(async () => {
@@ -57,26 +77,7 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
         toast('No local recommendations yet. Loading top trending hits...', 'info');
         const trendingTracks = await api.search('Trending Hits');
         if (trendingTracks && trendingTracks.length > 0) {
-          const mapped = trendingTracks.map((item: any) => ({
-            id: item.id,
-            title: item.title,
-            artist: item.artist,
-            album: item.album || 'Single',
-            genre: '',
-            year: null,
-            trackNumber: null,
-            duration: item.duration || 0,
-            bitrate: item.bitrate || null,
-            sampleRate: null,
-            fileSize: 0,
-            mimeType: item.source === 'youtube' ? 'audio/mp4' : 'audio/mpeg',
-            coverArtUrl: item.coverArtUrl || null,
-            source: item.source || 'deezer',
-            streamUrl: item.streamUrl || item.previewUrl || '',
-            filePath: null,
-            addedAt: Date.now(),
-            videoId: item.videoId || undefined,
-          }));
+          const mapped = trendingTracks.map(mapSearchItemToTrack);
           setQueue(mapped, 0);
           toast(`Playing Trending Hits Mix! (${mapped.length} tracks)`, 'success');
         } else {
@@ -98,8 +99,9 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
         return;
       }
       const allTracks = await getAllTracks();
+      const trackMap = new Map(allTracks.map(t => [t.id, t]));
       const playlistTracks = playlist.trackIds
-        .map(id => allTracks.find(t => t.id === id))
+        .map(id => trackMap.get(id))
         .filter((t): t is Track => !!t);
 
       if (playlistTracks.length > 0) {
@@ -126,26 +128,7 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
         toast('Library is empty. Fetching new releases online...', 'info');
         const results = await api.search('New releases music 2026');
         if (results && results.length > 0) {
-          const mapped = results.map((item: any) => ({
-            id: item.id,
-            title: item.title,
-            artist: item.artist,
-            album: item.album || 'Single',
-            genre: '',
-            year: null,
-            trackNumber: null,
-            duration: item.duration || 0,
-            bitrate: item.bitrate || null,
-            sampleRate: null,
-            fileSize: 0,
-            mimeType: item.source === 'youtube' ? 'audio/mp4' : 'audio/mpeg',
-            coverArtUrl: item.coverArtUrl || null,
-            source: item.source || 'deezer',
-            streamUrl: item.streamUrl || item.previewUrl || '',
-            filePath: null,
-            addedAt: Date.now(),
-            videoId: item.videoId || undefined,
-          }));
+          const mapped = results.map(mapSearchItemToTrack);
           setQueue(mapped, 0);
           toast(`Playing New Releases Mix!`, 'success');
         } else {
@@ -163,26 +146,7 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
     try {
       const results = await api.search(`${title} ${artist}`);
       if (results && results.length > 0) {
-        const firstTrack: Track = {
-          id: results[0].id,
-          title: results[0].title,
-          artist: results[0].artist,
-          album: results[0].album || 'Single',
-          genre: '',
-          year: null,
-          trackNumber: null,
-          duration: results[0].duration || 0,
-          bitrate: results[0].bitrate || null,
-          sampleRate: null,
-          fileSize: 0,
-          mimeType: results[0].source === 'youtube' ? 'audio/mp4' : 'audio/mpeg',
-          coverArtUrl: results[0].coverArtUrl || null,
-          source: results[0].source || 'deezer',
-          streamUrl: results[0].streamUrl || results[0].previewUrl || '',
-          filePath: null,
-          addedAt: Date.now(),
-          videoId: results[0].videoId || undefined,
-        };
+        const firstTrack = mapSearchItemToTrack(results[0]);
         playTrack(firstTrack, [firstTrack]);
         toast(`Playing "${title}" by ${artist}!`, 'success');
       } else {
@@ -222,26 +186,7 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
 
   const results = useMemo<Track[]>(() => {
     if (!data || !Array.isArray(data)) return [];
-    return data.map((item: any) => ({
-      id: item.id,
-      title: item.title,
-      artist: item.artist,
-      album: item.album || 'Single',
-      genre: '',
-      year: null,
-      trackNumber: null,
-      duration: item.duration || 0,
-      bitrate: item.bitrate || null,
-      sampleRate: null,
-      fileSize: 0,
-      mimeType: item.source === 'youtube' ? 'audio/mp4' : 'audio/mpeg',
-      coverArtUrl: item.coverArtUrl || null,
-      source: item.source || 'deezer',
-      streamUrl: item.streamUrl || item.previewUrl || '',
-      filePath: null,
-      addedAt: Date.now(),
-      videoId: item.videoId || undefined,
-    }));
+    return data.map(mapSearchItemToTrack);
   }, [data]);
 
   // Apply filters and sorting
@@ -269,18 +214,12 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
   useGsapFadeIn('.search-result-item', processedTracks);
 
   // Auto-prefetch top 1 YouTube track from search results to eliminate latency on play
-  React.useEffect(() => {
-    const topYtTracks = processedTracks
-      .filter((t) => t.source === 'youtube' && t.videoId)
-      .slice(0, 1);
-    if (topYtTracks.length > 0) {
-      const videoIds = topYtTracks.map((t) => t.videoId!);
-      fetch(`${api.baseUrl}/api/yt/prefetch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ videoIds })
-      }).catch(() => {});
-    }
+  useEffect(() => {
+    const topYt = processedTracks.find((t) => t.source === 'youtube' && t.videoId);
+    if (!topYt?.videoId) return;
+    const controller = new AbortController();
+    api.ytPrefetch([topYt.videoId], controller.signal);
+    return () => controller.abort();
   }, [processedTracks]);
 
   const filterBtnClass = (active: boolean) =>
@@ -497,6 +436,8 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
                 component="img"
                 src="https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?q=80&w=600&auto=format&fit=crop"
                 alt="Spotlight"
+                loading="lazy"
+                decoding="async"
                 sx={{ width: '100%', height: '100%', objectFit: 'cover' }}
               />
               <Box
@@ -832,6 +773,8 @@ export const SearchResults: React.FC<SearchResultsProps> = ({ query, refreshTrig
                       component="img"
                       src={track.img}
                       alt={track.title}
+                      loading="lazy"
+                      decoding="async"
                       sx={{ width: 44, height: 44, borderRadius: '8px', objectFit: 'cover', boxShadow: '0 4px 8px rgba(0,0,0,0.15)' }}
                     />
                     <Box sx={{ flex: 1, minWidth: 0 }}>

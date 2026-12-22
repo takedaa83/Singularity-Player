@@ -17,41 +17,61 @@ if "%choice%"=="" set choice=1
 
 cd /d "%~dp0"
 
-if not exist "client\dist\index.html" (
+set "NEED_BUILD=0"
+if not exist "client\dist\index.html" set "NEED_BUILD=1"
+if not exist "server\dist\index.js" set "NEED_BUILD=1"
+
+if "%NEED_BUILD%"=="1" (
     echo.
     echo  Building production assets...
     call npm run build
+    if errorlevel 1 (
+        echo.
+        echo  ERROR: Production build failed. Fix the errors above and retry.
+        pause
+        exit /b 1
+    )
     echo.
 )
 
 if "%choice%"=="1" (
     echo.
     echo  Starting Singularity Desktop App...
-    npm run desktop:start
-    exit /b
+    set "NODE_ENV=production"
+    call npm run desktop:start -- --embedded-server
+    exit /b %errorlevel%
 )
 
 if "%choice%"=="2" (
     echo.
-    echo  Opening Singularity Web Player at http://localhost:8000 ...
-    start "" "http://localhost:8000"
-    echo.
+    echo  Starting Singularity Web Player at http://localhost:8000 ...
     echo  ----------------------------------------------------------------------
-    echo  Web Server is active on http://localhost:8000
-    echo  Keep this window open while playing music. Press Ctrl+C to stop.
+    echo  Web Server will open in your browser once ready. Press Ctrl+C to stop.
     echo  ----------------------------------------------------------------------
     echo.
+    start "" /b powershell -NoProfile -Command "for ($i=0; $i -lt 40; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://localhost:8000/api/health' -TimeoutSec 1; if ($r.StatusCode -eq 200) { Start-Process 'http://localhost:8000'; break } } catch {}; Start-Sleep -Milliseconds 300 }"
     npm start
-    exit /b
+    exit /b %errorlevel%
 )
 
 if "%choice%"=="3" (
     echo.
     echo  Building Standalone Windows Installer (.exe)...
     call npm run dist:win
+    if errorlevel 1 (
+        echo.
+        echo  ERROR: Installer build failed.
+        pause
+        exit /b 1
+    )
     echo.
     echo  Installer created in dist-electron/ folder!
     pause
     exit /b
 )
+
+echo.
+echo  Invalid choice "%choice%". Please enter 1, 2, or 3.
+pause
+exit /b 1
 

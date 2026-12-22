@@ -474,9 +474,10 @@ function sequenceByEnergyCurve(tracks: Track[]): Track[] {
     if (index % 2 === 0) {
       rampUp.push(track);
     } else {
-      rampDown.unshift(track); // Insert at the beginning to reverse order for ramping down
+      rampDown.push(track);
     }
   });
-  
+
+  rampDown.reverse();
   return [...rampUp, ...rampDown];
 }

@@ -8,9 +8,16 @@ interface AiMasteringModalProps {
 }
 
 export const AiMasteringModal: React.FC<AiMasteringModalProps> = ({ onClose }) => {
-  const equalizerBands = usePlayerStore((s) => s.equalizerBands);
   const setEqualizerBands = usePlayerStore((s) => s.setEqualizerBands);
   const [selectedProfile, setSelectedProfile] = React.useState<string>('warm_analog');
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleApplyProfile = (key: string) => {
     setSelectedProfile(key);
@@ -19,8 +26,17 @@ export const AiMasteringModal: React.FC<AiMasteringModalProps> = ({ onClose }) =
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
-      <div className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="AI Smart Auto-Mastering EQ"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6"
+      >
         <button
           onClick={onClose}
           className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-white rounded-full hover:bg-neutral-800 transition-colors"

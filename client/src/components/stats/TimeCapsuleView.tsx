@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { useToast } from '../../hooks/useToast';
 import { Track } from '../../types';
-import { Trophy, Clock, Flame, Music, Sparkles, Calendar, Share2, Check } from 'lucide-react';
+import { Trophy, Clock, Flame, Music, Sparkles, Share2, Check } from 'lucide-react';
 import { api } from '../../utils/api';
 
 export const TimeCapsuleView: React.FC = () => {
@@ -14,15 +14,23 @@ export const TimeCapsuleView: React.FC = () => {
   const [totalTracksPlayed, setTotalTracksPlayed] = useState(0);
   const [peakHourLabel, setPeakHourLabel] = useState('Night Owl (10 PM - 2 AM)');
   const [isCopied, setIsCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     const calculateCapsuleStats = async () => {
       try {
         const [historyItems, allTracks] = await Promise.all([
           getPlaybackHistory(),
           getAllTracks()
         ]);
-        if (!historyItems || historyItems.length === 0) return;
+        if (cancelled || !historyItems || historyItems.length === 0) return;
 
         const trackMap = new Map<string, Track>();
         for (const t of allTracks) trackMap.set(t.id, t);
@@ -87,14 +95,27 @@ export const TimeCapsuleView: React.FC = () => {
     };
 
     calculateCapsuleStats();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [getPlaybackHistory, getAllTracks]);
 
   const handleShare = () => {
     const summary = `🎵 My Singularity Player Time Capsule:\n⏱️ ${totalMinutes.toLocaleString()} mins streamed\n🎧 ${totalTracksPlayed} tracks played\n🔥 Top Artist: ${topArtists[0]?.artist || 'None'}\n🏆 Top Song: ${favoriteTrack?.title || 'None'}`;
-    navigator.clipboard?.writeText(summary);
-    setIsCopied(true);
-    toast('Capsule summary copied to clipboard!', 'success');
-    setTimeout(() => setIsCopied(false), 2500);
+    if (!navigator.clipboard) {
+      toast('Clipboard not available', 'error');
+      return;
+    }
+    navigator.clipboard.writeText(summary)
+      .then(() => {
+        setIsCopied(true);
+        toast('Capsule summary copied to clipboard!', 'success');
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setIsCopied(false), 2500);
+      })
+      .catch(() => {
+        toast('Failed to copy capsule summary', 'error');
+      });
   };
 
   return (
@@ -196,7 +217,7 @@ export const TimeCapsuleView: React.FC = () => {
           {favoriteTrack ? (
             <div className="p-5 rounded-2xl bg-gradient-to-br from-purple-950/60 to-slate-950 border border-purple-800/40 flex items-center space-x-4">
               {api.coverUrl(favoriteTrack.coverArtUrl || (favoriteTrack as any).coverUrl, favoriteTrack.videoId) ? (
-                <img src={api.coverUrl(favoriteTrack.coverArtUrl || (favoriteTrack as any).coverUrl, favoriteTrack.videoId)!} alt={favoriteTrack.title} className="w-16 h-16 rounded-xl object-cover border border-purple-500/30 shadow-lg" />
+                <img src={api.coverUrl(favoriteTrack.coverArtUrl || (favoriteTrack as any).coverUrl, favoriteTrack.videoId)!} alt={favoriteTrack.title} loading="lazy" decoding="async" className="w-16 h-16 rounded-xl object-cover border border-purple-500/30 shadow-lg" />
               ) : (
                 <div className="w-16 h-16 rounded-xl bg-purple-600/20 border border-purple-500/30 flex items-center justify-center text-purple-300 font-bold text-2xl">
                   🎵

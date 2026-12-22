@@ -7,16 +7,24 @@ interface MusicQuizModalProps {
 }
 
 export const MusicQuizModal: React.FC<MusicQuizModalProps> = ({ onClose }) => {
-  const queue = usePlayerStore((s) => s.queue);
+  const firstQueueArtist = usePlayerStore((s) => s.queue[0]?.artist);
   const [score, setScore] = useState(0);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [isAnswered, setIsAnswered] = useState(false);
 
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const sampleQuestions = [
     {
       question: 'Which artist sang the track currently in your active player library?',
-      options: [queue[0]?.artist || 'Dua Lipa', 'The Weeknd', 'Daft Punk', 'Taylor Swift'],
+      options: [firstQueueArtist || 'Dua Lipa', 'The Weeknd', 'Daft Punk', 'Taylor Swift'],
       correct: 0,
     },
     {
@@ -49,8 +57,17 @@ export const MusicQuizModal: React.FC<MusicQuizModalProps> = ({ onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
-      <div className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Music Trivia Challenge"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6"
+      >
         <button
           onClick={onClose}
           className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-white rounded-full hover:bg-neutral-800 transition-colors"

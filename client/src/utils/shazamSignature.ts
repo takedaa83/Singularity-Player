@@ -15,11 +15,44 @@ const BAND_520_1450 = 1;
 const BAND_1450_3500 = 2;
 const BAND_3500_5500 = 3;
 
-// Precompute Hanning window values
+// Precompute Hanning window values & FFT twiddle / bit-reversal tables once
 const HANNING = new Float64Array(FFT_SIZE);
 for (let i = 0; i < FFT_SIZE; i++) {
   HANNING[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * (i + 1)) / 2049.0));
 }
+
+const BIT_REVERSE = new Uint16Array(FFT_SIZE);
+{
+  let j = 0;
+  for (let i = 1; i < FFT_SIZE; i++) {
+    let bit = FFT_SIZE >>> 1;
+    while (j & bit) {
+      j ^= bit;
+      bit >>>= 1;
+    }
+    j ^= bit;
+    BIT_REVERSE[i] = j;
+  }
+}
+
+const TWIDDLE_COS = new Float64Array(FFT_SIZE);
+const TWIDDLE_SIN = new Float64Array(FFT_SIZE);
+for (let len = 2; len <= FFT_SIZE; len <<= 1) {
+  const halfLen = len >>> 1;
+  const ang = -Math.PI / halfLen;
+  const baseOffset = halfLen;
+  for (let k = 0; k < halfLen; k++) {
+    TWIDDLE_COS[baseOffset + k] = Math.cos(ang * k);
+    TWIDDLE_SIN[baseOffset + k] = Math.sin(ang * k);
+  }
+}
+
+// Reusable scratch buffers (zero per-frame heap allocations during signature generation)
+const FFT_RE = new Float64Array(FFT_SIZE);
+const FFT_IM = new Float64Array(FFT_SIZE);
+const FFT_MAG = new Float64Array(FFT_OUTPUT_SIZE);
+const FFT_WINDOWED = new Float64Array(FFT_SIZE);
+const SPREAD_SCRATCH = new Float64Array(FFT_OUTPUT_SIZE);
 
 class CRC32 {
   private static table: Int32Array = CRC32.makeTable();
@@ -94,38 +127,25 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function computeRfft(windowed: Float64Array): Float64Array {
-  const n = windowed.length;
-  const re = new Float64Array(windowed);
-  const im = new Float64Array(n);
+function computeRfftInPlace(windowed: Float64Array, outMagnitudes: Float64Array): void {
+  const n = FFT_SIZE;
+  const re = FFT_RE;
+  const im = FFT_IM;
 
-  let j = 0;
-  for (let i = 1; i < n; i++) {
-    let bit = n >>> 1;
-    while (j & bit) {
-      j ^= bit;
-      bit >>>= 1;
-    }
-    j ^= bit;
-    if (i < j) {
-      const tmpRe = re[i]; re[i] = re[j]; re[j] = tmpRe;
-      const tmpIm = im[i]; im[i] = im[j]; im[j] = tmpIm;
-    }
+  for (let i = 0; i < n; i++) {
+    const j = BIT_REVERSE[i];
+    re[j] = windowed[i];
+    im[j] = 0.0;
   }
 
-  let len = 2;
-  while (len <= n) {
+  for (let len = 2; len <= n; len <<= 1) {
     const halfLen = len >>> 1;
-    const ang = -Math.PI / halfLen;
-    const wBaseRe = Math.cos(ang);
-    const wBaseIm = Math.sin(ang);
-    let i = 0;
-    while (i < n) {
-      let wRe = 1.0;
-      let wIm = 0.0;
+    for (let i = 0; i < n; i += len) {
       for (let k = 0; k < halfLen; k++) {
         const u = i + k;
         const v = u + halfLen;
+        const wRe = TWIDDLE_COS[halfLen + k];
+        const wIm = TWIDDLE_SIN[halfLen + k];
         const evenRe = re[u];
         const evenIm = im[u];
         const oddRe = re[v] * wRe - im[v] * wIm;
@@ -134,25 +154,18 @@ function computeRfft(windowed: Float64Array): Float64Array {
         im[u] = evenIm + oddIm;
         re[v] = evenRe - oddRe;
         im[v] = evenIm - oddIm;
-        const newWRe = wRe * wBaseRe - wIm * wBaseIm;
-        wIm = wRe * wBaseIm + wIm * wBaseRe;
-        wRe = newWRe;
       }
-      i += len;
     }
-    len <<= 1;
   }
 
   const scaleFactor = 1.0 / 131072; // 1 / 2^17
   const minVal = 1e-10;
-  const magnitudes = new Float64Array(1025);
-  for (let idx = 0; idx < 1025; idx++) {
+  for (let idx = 0; idx < FFT_OUTPUT_SIZE; idx++) {
     const r = re[idx];
     const img = im[idx];
     const mag = (r * r + img * img) * scaleFactor;
-    magnitudes[idx] = mag < minVal ? minVal : mag;
+    outMagnitudes[idx] = mag < minVal ? minVal : mag;
   }
-  return magnitudes;
 }
 
 interface FrequencyPeak {
@@ -201,12 +214,11 @@ class SignatureGeneratorState {
   }
 
   private doFFT() {
-    const windowed = new Float64Array(FFT_SIZE);
     for (let i = 0; i < FFT_SIZE; i++) {
-      windowed[i] = this.samplesRing[(this.samplesPos + i) % FFT_SIZE] * HANNING[i];
+      FFT_WINDOWED[i] = this.samplesRing[(this.samplesPos + i) % FFT_SIZE] * HANNING[i];
     }
-    const result = computeRfft(windowed);
-    this.fftOutputs[this.fftPos].set(result);
+    computeRfftInPlace(FFT_WINDOWED, FFT_MAG);
+    this.fftOutputs[this.fftPos].set(FFT_MAG);
     this.fftPos = (this.fftPos + 1) % RING_BUF_SIZE;
     this.fftNumWritten++;
   }
@@ -220,7 +232,8 @@ class SignatureGeneratorState {
 
   private doPeakSpreading() {
     const lastFftIdx = (this.fftPos - 1 + RING_BUF_SIZE) % RING_BUF_SIZE;
-    const spread = new Float64Array(this.fftOutputs[lastFftIdx]);
+    const spread = SPREAD_SCRATCH;
+    spread.set(this.fftOutputs[lastFftIdx]);
 
     for (let pos = 0; pos < FFT_OUTPUT_SIZE - 2; pos++) {
       spread[pos] = Math.max(spread[pos], spread[pos + 1], spread[pos + 2]);
@@ -395,12 +408,17 @@ export function generateSignatureFromBuffer(buffer: AudioBuffer): string {
   const targetLength = Math.max(2, Math.floor(srcLength * resampleRatio));
   const pcm16 = new Int16Array(targetLength);
 
-  // Mix down channels to mono and downsample
+  // Hoist channel Float32Array references once outside the sample loop
+  const channels: Float32Array[] = new Array(numChannels);
+  for (let ch = 0; ch < numChannels; ch++) {
+    channels[ch] = buffer.getChannelData(ch);
+  }
+
   for (let i = 0; i < targetLength; i++) {
     const srcIndex = Math.min(srcLength - 1, Math.floor(i / resampleRatio));
     let sample = 0;
     for (let ch = 0; ch < numChannels; ch++) {
-      sample += buffer.getChannelData(ch)[srcIndex];
+      sample += channels[ch][srcIndex];
     }
     sample = (sample / numChannels) * 32767;
     pcm16[i] = Math.max(-32768, Math.min(32767, Math.round(sample)));
@@ -425,14 +443,45 @@ export function matchSignature(sigA: string, sigB: string): number {
     const minLen = Math.min(binA.length, binB.length);
     if (minLen === 0) return 0;
 
-    let matchingBytes = 0;
-    for (let i = 0; i < minLen; i++) {
-      if (binA.charCodeAt(i) === binB.charCodeAt(i)) {
-        matchingBytes++;
+    // Offset-histogram alignment over 4-byte shingles (tolerant to timing shifts between clips)
+    const headerSkip = Math.min(56, Math.floor(minLen / 4));
+    const shingleMap = new Map<number, number[]>();
+    for (let i = headerSkip; i + 4 <= binA.length; i += 2) {
+      const shingle =
+        (binA.charCodeAt(i) << 24) |
+        (binA.charCodeAt(i + 1) << 16) |
+        (binA.charCodeAt(i + 2) << 8) |
+        binA.charCodeAt(i + 3);
+      let list = shingleMap.get(shingle);
+      if (!list) {
+        list = [];
+        shingleMap.set(shingle, list);
+      }
+      if (list.length < 8) list.push(i);
+    }
+
+    const offsetCounts = new Map<number, number>();
+    let bestHits = 0;
+    let totalProbes = 0;
+    for (let j = headerSkip; j + 4 <= binB.length; j += 2) {
+      totalProbes++;
+      const shingle =
+        (binB.charCodeAt(j) << 24) |
+        (binB.charCodeAt(j + 1) << 16) |
+        (binB.charCodeAt(j + 2) << 8) |
+        binB.charCodeAt(j + 3);
+      const positions = shingleMap.get(shingle);
+      if (!positions) continue;
+      for (const i of positions) {
+        const delta = i - j;
+        const nextCount = (offsetCounts.get(delta) || 0) + 1;
+        offsetCounts.set(delta, nextCount);
+        if (nextCount > bestHits) bestHits = nextCount;
       }
     }
 
-    return Math.round((matchingBytes / minLen) * 100);
+    if (totalProbes === 0) return 0;
+    return Math.min(100, Math.round((bestHits / totalProbes) * 100));
   } catch {
     return 0;
   }

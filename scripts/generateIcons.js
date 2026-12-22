@@ -65,45 +65,46 @@ async function generateIcons() {
   `;
 
   const masterPngPath = path.join(buildDir, 'icon.png');
-  await sharp(Buffer.from(masterSvg))
-    .resize(512, 512)
-    .png()
-    .toFile(masterPngPath);
-
-  console.log('[IconGenerator] Generated master 512x512 icon.png');
-
-  // Copy PWA web icons
   const publicDir = path.join(__dirname, '..', 'client', 'public');
-  await sharp(Buffer.from(masterSvg)).resize(192, 192).png().toFile(path.join(publicDir, 'icon-192.png'));
-  await sharp(Buffer.from(masterSvg)).resize(512, 512).png().toFile(path.join(publicDir, 'icon-512.png'));
-
-  // Generate intermediate PNG sizes for multi-layer Windows ICO
   const sizes = [256, 128, 64, 48, 32, 16];
   const pngPaths = [];
 
-  for (const size of sizes) {
-    const p = path.join(buildDir, `icon_${size}.png`);
-    await sharp(Buffer.from(masterSvg))
-      .resize(size, size)
+  try {
+    // Rasterize the SVG once at 512x512, then downscale for all web and ICO outputs.
+    const masterPngBuffer = await sharp(Buffer.from(masterSvg))
+      .resize(512, 512)
       .png()
-      .toFile(p);
-    pngPaths.push(p);
-  }
+      .toBuffer();
 
-  // Create Windows .ico with multi-resolution layers
-  const icoConverter = typeof pngToIco === 'function' ? pngToIco : (pngToIco.default || pngToIco.imagesToIco);
-  const icoBuffer = await icoConverter(pngPaths);
-  const icoPath = path.join(buildDir, 'icon.ico');
-  fs.writeFileSync(icoPath, icoBuffer);
-  fs.writeFileSync(path.join(buildDir, 'installerIcon.ico'), icoBuffer);
-  fs.writeFileSync(path.join(buildDir, 'uninstallerIcon.ico'), icoBuffer);
+    fs.writeFileSync(masterPngPath, masterPngBuffer);
+    fs.writeFileSync(path.join(publicDir, 'icon-512.png'), masterPngBuffer);
+    await sharp(masterPngBuffer).resize(192, 192).png().toFile(path.join(publicDir, 'icon-192.png'));
 
-  console.log('[IconGenerator] Successfully generated multi-layer Windows icon.ico, installerIcon.ico, and icon.png!');
+    console.log('[IconGenerator] Generated master 512x512 icon.png and PWA icons');
 
-  // Cleanup temp sized pngs
-  for (const p of pngPaths) {
-    if (fs.existsSync(p)) fs.unlinkSync(p);
+    for (const size of sizes) {
+      const p = path.join(buildDir, `icon_${size}.png`);
+      await sharp(masterPngBuffer).resize(size, size).png().toFile(p);
+      pngPaths.push(p);
+    }
+
+    // Create Windows .ico with multi-resolution layers (reused by NSIS installer/uninstaller)
+    const icoConverter = typeof pngToIco === 'function' ? pngToIco : (pngToIco.default || pngToIco.imagesToIco);
+    const icoBuffer = await icoConverter(pngPaths);
+    fs.writeFileSync(path.join(buildDir, 'icon.ico'), icoBuffer);
+
+    console.log('[IconGenerator] Successfully generated multi-layer Windows icon.ico and icon.png!');
+  } finally {
+    // Always clean up temp sized pngs
+    for (const p of pngPaths) {
+      try {
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+      } catch {}
+    }
   }
 }
 
-generateIcons().catch(console.error);
+generateIcons().catch((err) => {
+  console.error('[IconGenerator] Failed:', err);
+  process.exitCode = 1;
+});

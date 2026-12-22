@@ -17,22 +17,57 @@ const DEFAULT_AMBIENT: AmbientColors = {
   secondary: 'rgba(200, 80, 120, 0.10)',
 };
 
-function extractColorsFromImage(url: string): Promise<AmbientColors> {
+const ambientColorCache = new Map<string, AmbientColors>();
+const MAX_AMBIENT_CACHE = 100;
+let sharedCanvas: HTMLCanvasElement | null = null;
+let sharedCtx: CanvasRenderingContext2D | null = null;
+
+function getSharedContext(): CanvasRenderingContext2D | null {
+  if (sharedCtx) return sharedCtx;
+  if (typeof document === 'undefined') return null;
+  sharedCanvas = document.createElement('canvas');
+  sharedCanvas.width = 10;
+  sharedCanvas.height = 10;
+  sharedCtx = sharedCanvas.getContext('2d', { willReadFrequently: true });
+  return sharedCtx;
+}
+
+function setAmbientCache(url: string, colors: AmbientColors) {
+  if (ambientColorCache.has(url)) ambientColorCache.delete(url);
+  if (ambientColorCache.size >= MAX_AMBIENT_CACHE) {
+    const oldest = ambientColorCache.keys().next().value;
+    if (oldest !== undefined) ambientColorCache.delete(oldest);
+  }
+  ambientColorCache.set(url, colors);
+}
+
+function extractColorsFromImage(url: string, isCancelled: () => boolean): Promise<AmbientColors> {
+  const cached = ambientColorCache.get(url);
+  if (cached) return Promise.resolve(cached);
+
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'Anonymous';
-    img.src = url;
+
+    const finish = (colors: AmbientColors, cacheable = false) => {
+      img.onload = null;
+      img.onerror = null;
+      if (cacheable) setAmbientCache(url, colors);
+      resolve(colors);
+    };
 
     img.onload = () => {
+      if (isCancelled()) {
+        finish(DEFAULT_AMBIENT);
+        return;
+      }
       try {
-        const canvas = document.createElement('canvas');
-        canvas.width = 10;
-        canvas.height = 10;
-        const ctx = canvas.getContext('2d');
+        const ctx = getSharedContext();
         if (!ctx) {
-          resolve(DEFAULT_AMBIENT);
+          finish(DEFAULT_AMBIENT);
           return;
         }
+        ctx.clearRect(0, 0, 10, 10);
         ctx.drawImage(img, 0, 0, 10, 10);
         const imgData = ctx.getImageData(0, 0, 10, 10).data;
 
@@ -83,26 +118,30 @@ function extractColorsFromImage(url: string): Promise<AmbientColors> {
           }
         }
 
-        resolve({
+        const extracted = {
           primary: primary
             ? `rgba(${primary.r}, ${primary.g}, ${primary.b}, 0.15)`
             : DEFAULT_AMBIENT.primary,
           secondary: secondary
             ? `rgba(${secondary.r}, ${secondary.g}, ${secondary.b}, 0.10)`
             : DEFAULT_AMBIENT.secondary,
-        });
+        };
+        finish(extracted, true);
       } catch (e) {
         console.warn('Ambient color extraction failed:', e);
-        resolve(DEFAULT_AMBIENT);
+        finish(DEFAULT_AMBIENT);
       }
     };
 
-    img.onerror = () => resolve(DEFAULT_AMBIENT);
+    img.onerror = () => finish(DEFAULT_AMBIENT);
+    img.src = url;
   });
 }
 
 export function useAmbientColor() {
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const trackId = usePlayerStore((s) => s.currentTrack?.id ?? null);
+  const coverArtUrl = usePlayerStore((s) => s.currentTrack?.coverArtUrl ?? null);
+  const videoId = usePlayerStore((s) => s.currentTrack?.videoId);
   const lastTrackIdRef = useRef<string | null>(null);
   const root = document.documentElement;
 
@@ -122,10 +161,10 @@ export function useAmbientColor() {
   }, [root]);
 
   useEffect(() => {
-    if (!currentTrack || currentTrack.id === lastTrackIdRef.current) return;
-    lastTrackIdRef.current = currentTrack.id;
+    if (!trackId || trackId === lastTrackIdRef.current) return;
+    lastTrackIdRef.current = trackId;
 
-    const coverUrl = api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId);
+    const coverUrl = api.coverUrl(coverArtUrl, videoId);
     if (!coverUrl) {
       applyColors(DEFAULT_AMBIENT);
       return;
@@ -136,8 +175,14 @@ export function useAmbientColor() {
       ? `${api.baseUrl}/api/proxy-image?url=${encodeURIComponent(coverUrl)}`
       : coverUrl;
 
-    extractColorsFromImage(proxyUrl).then(applyColors);
-  }, [currentTrack, applyColors]);
+    let cancelled = false;
+    extractColorsFromImage(proxyUrl, () => cancelled).then((colors) => {
+      if (!cancelled) applyColors(colors);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [trackId, coverArtUrl, videoId, applyColors]);
 
   // Initialize with defaults on mount
   useEffect(() => {

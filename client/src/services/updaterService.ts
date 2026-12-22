@@ -62,9 +62,13 @@ class UpdaterService {
 
     this.isChecking = true;
     this.checkPromise = (async () => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 10000);
       try {
         const baseUrl = getApiBaseUrl();
-        const res = await fetch(`${baseUrl}/api/updater/status${force ? '?fresh=true' : ''}`);
+        const res = await fetch(`${baseUrl}/api/updater/status${force ? '?fresh=true' : ''}`, {
+          signal: controller.signal,
+        });
         if (!res.ok) {
           throw new Error(`Updater status endpoint returned ${res.status}`);
         }
@@ -76,6 +80,7 @@ class UpdaterService {
         console.warn('[UpdaterService] Failed to check update status:', err);
         return null;
       } finally {
+        clearTimeout(timeoutId);
         this.isChecking = false;
         this.checkPromise = null;
       }
@@ -93,11 +98,14 @@ class UpdaterService {
     }
 
     this.isApplying = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 120000);
     try {
       const baseUrl = getApiBaseUrl();
       const res = await fetch(`${baseUrl}/api/updater/apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
       });
 
       const data = await res.json();
@@ -110,6 +118,7 @@ class UpdaterService {
         message: data.message || 'Update completed successfully. Reloading...',
       };
     } finally {
+      clearTimeout(timeoutId);
       this.isApplying = false;
     }
   }

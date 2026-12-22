@@ -211,7 +211,7 @@ function scoreAndRankTracks(
       const skips = skipCounts[t.id] || 0;
 
       score += plays * 4.0;
-      // First-class popularity signal for deterministic, high-confidence ranking
+      score -= skips * 5.0;
       const popularitySignal = t.popularity !== undefined ? t.popularity : 0.75;
       score += popularitySignal * 5.0;
 
@@ -258,7 +258,7 @@ function getHiddenGems(
 // --- WORKER HANDLER ---
 
 self.onmessage = async (e: MessageEvent) => {
-  const { type, payload } = e.data;
+  const { type, requestId, payload } = e.data;
 
   if (type === 'calculate') {
     try {
@@ -271,33 +271,38 @@ self.onmessage = async (e: MessageEvent) => {
 
       const favoriteIds = new Set<string>(favorites);
       const historyTrackIds = history.map((h) => h.trackId);
+      const recentFiveIds = new Set(historyTrackIds.slice(0, 5));
+      const recentThreeIds = new Set(historyTrackIds.slice(0, 3));
       const trackMap = new Map<string, Track>(tracks.map((t) => [t.id, t]));
 
       if (tracks.length === 0) {
-        self.postMessage({ type: 'success', payload: { sections: [], smartRecs: [] } });
+        self.postMessage({ type: 'success', requestId, payload: { sections: [], smartRecIds: [] } });
         return;
       }
 
-      // 1. Calculate taste affinities
       const { genreAffinity, artistAffinity } = calculateAffinity(tracks, favoriteIds, sessions, trackMap);
+      const rankedAll = scoreAndRankTracks(tracks, favoriteIds, sessions, genreAffinity, artistAffinity);
+      const sections: Array<{
+        id: string;
+        title: string;
+        subtitle: string;
+        trackIds: string[];
+        type: RecommendationSection['type'];
+        sourceTrackId?: string;
+      }> = [];
 
-      // 2. Generate Sections
-      const sections: RecommendationSection[] = [];
-
-      // Section A: Continue Listening
       const continueTracks = getContinueListening(sessions, historyTrackIds, trackMap);
       if (continueTracks.length > 0) {
         sections.push({
           id: 'continue-listening',
           title: 'Continue Listening',
           subtitle: 'Pick up where you left off',
-          tracks: continueTracks.slice(0, 6),
+          trackIds: continueTracks.slice(0, 6).map((t) => t.id),
           type: 'continue',
         });
       }
 
-      // Section B: Because You Listened
-      const lastTrackId = historyTrackIds[0]; // history is sorted desc
+      const lastTrackId = historyTrackIds[0];
       const lastTrack = lastTrackId ? trackMap.get(lastTrackId) : null;
       if (lastTrack) {
         const becauseTracks = getSimilarTracks(tracks, lastTrack, favoriteIds)
@@ -309,17 +314,15 @@ self.onmessage = async (e: MessageEvent) => {
             id: 'because-you-listened',
             title: `Because you listened to ${lastTrack.title}`,
             subtitle: `Similar to ${lastTrack.artist}`,
-            tracks: becauseTracks,
+            trackIds: becauseTracks.map((t) => t.id),
             type: 'because',
-            sourceTrack: lastTrack,
+            sourceTrackId: lastTrack.id,
           });
         }
       }
 
-      // Section C: Recommended For You (Filtered out favorites, diversity-controlled)
-      const rankedAll = scoreAndRankTracks(tracks, favoriteIds, sessions, genreAffinity, artistAffinity);
       const recommendedTracks = enforceDiversity(
-        rankedAll.filter((t) => !favoriteIds.has(t.id) && !historyTrackIds.slice(0, 3).includes(t.id)),
+        rankedAll.filter((t) => !favoriteIds.has(t.id) && !recentThreeIds.has(t.id)),
         2
       ).slice(0, 8);
 
@@ -327,11 +330,10 @@ self.onmessage = async (e: MessageEvent) => {
         id: 'recommended-for-you',
         title: 'Recommended for You',
         subtitle: 'Personalized mix based on your taste',
-        tracks: recommendedTracks,
+        trackIds: recommendedTracks.map((t) => t.id),
         type: 'recommended',
       });
 
-      // Section D: Hidden Gems (Low play count, high affinity)
       const hiddenGems = getHiddenGems(tracks, sessions, genreAffinity, artistAffinity, favoriteIds)
         .filter((t) => !favoriteIds.has(t.id))
         .slice(0, 6);
@@ -340,16 +342,16 @@ self.onmessage = async (e: MessageEvent) => {
           id: 'hidden-gems',
           title: 'Hidden Gems',
           subtitle: 'Tracks you might have missed in your library',
-          tracks: hiddenGems,
+          trackIds: hiddenGems.map((t) => t.id),
           type: 'hidden_gems',
         });
       }
 
-      // Section E: Genre Explorer (Top affinity genre)
       const topGenre = Object.keys(genreAffinity).sort((a, b) => genreAffinity[b] - genreAffinity[a])[0];
       if (topGenre) {
-        const genreTracks = scoreAndRankTracks(tracks, favoriteIds, sessions, genreAffinity, artistAffinity)
-          .filter((t) => t.genre?.toLowerCase().trim() === topGenre.toLowerCase().trim() && !favoriteIds.has(t.id))
+        const normalizedTopGenre = topGenre.toLowerCase().trim();
+        const genreTracks = rankedAll
+          .filter((t) => t.genre?.toLowerCase().trim() === normalizedTopGenre && !favoriteIds.has(t.id))
           .slice(0, 6);
 
         if (genreTracks.length > 0) {
@@ -357,14 +359,12 @@ self.onmessage = async (e: MessageEvent) => {
             id: `genre-${topGenre.toLowerCase().replace(/\s+/g, '-')}`,
             title: `Best of ${topGenre.charAt(0).toUpperCase() + topGenre.slice(1)}`,
             subtitle: `Handpicked tracks from your favorite genre`,
-            tracks: genreTracks,
+            trackIds: genreTracks.map((t) => t.id),
             type: 'mood',
           });
         }
       }
 
-      // 3. Generate Smart Recommendations (Discover Weekly style)
-      // taste vector calculations
       const favTracks = tracks.filter((t) => favoriteIds.has(t.id));
       const recentTracks = historyTrackIds.slice(0, 10).map((id) => trackMap.get(id)).filter((t): t is Track => !!t);
 
@@ -397,15 +397,14 @@ self.onmessage = async (e: MessageEvent) => {
       }
 
       const scoredSmart = tracks
-        .filter((track) => !favoriteIds.has(track.id)) // Filter out already favorited songs
+        .filter((track) => !favoriteIds.has(track.id))
         .map((track) => {
           const vec = getFeatureVector(track);
           const sim = cosineSimilarity(tasteVector, vec);
-          let score = sim * 50.0; // Base similarity 0-50
+          let score = sim * 50.0;
 
           const artist = (track.artist || '').toLowerCase().trim();
           const genre = (track.genre || '').toLowerCase().trim();
-
           if (artist && favoriteArtists.has(artist)) score += 15.0;
           if (genre && favoriteGenres.has(genre)) score += 10.0;
 
@@ -414,27 +413,27 @@ self.onmessage = async (e: MessageEvent) => {
           score += Math.min(15, plays * 3.0);
           score -= skips * 5.0;
 
-          // Exclude very recently played tracks
-          const recentIndex = historyTrackIds.slice(0, 5).indexOf(track.id);
-          if (recentIndex !== -1) score -= 100.0;
-
-          score += Math.random() * 0.5; // Small randomness
-
+          if (recentFiveIds.has(track.id)) score -= 100.0;
+          score += Math.random() * 0.5;
           return { track, score };
         });
 
-      const smartRecs = enforceDiversity(
+      const smartRecIds = enforceDiversity(
         scoredSmart.sort((a, b) => b.score - a.score).map((item) => item.track),
         2
-      ).slice(0, 15);
+      )
+        .slice(0, 15)
+        .map((t) => t.id);
 
       self.postMessage({
         type: 'success',
-        payload: { sections, smartRecs },
+        requestId,
+        payload: { sections, smartRecIds },
       });
     } catch (err: any) {
       self.postMessage({
         type: 'error',
+        requestId,
         payload: err?.message || 'Error processing recommendation arrays',
       });
     }

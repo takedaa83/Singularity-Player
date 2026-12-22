@@ -1,15 +1,11 @@
 /**
- * ═══════════════════════════════════════════════════════════════════════════
- *  👥 LISTEN TOGETHER: REAL-TIME SYNCHRONIZED LISTENING ROOMS
- * ═══════════════════════════════════════════════════════════════════════════
- *  Millisecond-precision shared listening engine allowing friends to sync
- *  playback, track seeking, and queue progression in real time.
+ * LISTEN TOGETHER: REAL-TIME SYNCHRONIZED LISTENING ROOMS
  */
 
 import { Track } from '../types';
-import { api, getApiBaseUrl } from '../utils/api';
+import { getApiBaseUrl } from '../utils/api';
 import { usePlayerStore } from '../stores/playerStore';
-import { audioEngine } from '../hooks/useAudioEngine';
+import { audioEngine, timeStore } from '../hooks/useAudioEngine';
 
 export interface RoomState {
   currentTrack: Track | null;
@@ -29,25 +25,56 @@ export interface RoomInfo {
   state: RoomState;
 }
 
+function compactTrack(track: Track | null): Partial<Track> | null {
+  if (!track) return null;
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration: track.duration,
+    coverArtUrl: track.coverArtUrl,
+    source: track.source,
+    streamUrl: track.streamUrl,
+    videoId: track.videoId,
+    genre: track.genre,
+    year: track.year,
+    addedAt: track.addedAt,
+    filePath: track.filePath,
+    mimeType: track.mimeType,
+  };
+}
+
 class ListenTogetherService {
   private clientId: string;
   private clientName: string;
   private currentRoomId: string | null = null;
-  private isHost: boolean = false;
-  private pollInterval: ReturnType<typeof setInterval> | null = null;
+  private isHost = false;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollAbortController: AbortController | null = null;
   private hostBroadcastThrottle: ReturnType<typeof setTimeout> | null = null;
-  private lastSyncedTrackId: string | null = null;
   private isSyncingFromHost = false;
+  private consecutiveFailures = 0;
+  private clockOffsetMs = 0;
+  private pageHideBound = false;
 
   constructor() {
-    // Generate or retrieve persistent unique client ID
     let storedId = localStorage.getItem('singularity_client_id');
     if (!storedId) {
-      storedId = 'client_' + Math.random().toString(36).substring(2, 11);
+      storedId = 'client_' + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11));
       localStorage.setItem('singularity_client_id', storedId);
     }
     this.clientId = storedId;
     this.clientName = localStorage.getItem('singularity_client_name') || 'Music Explorer';
+
+    if (typeof window !== 'undefined' && !this.pageHideBound) {
+      this.pageHideBound = true;
+      window.addEventListener('pagehide', () => {
+        if (this.currentRoomId) {
+          this.stopPolling();
+        }
+      });
+    }
   }
 
   public getClientId(): string {
@@ -71,12 +98,8 @@ class ListenTogetherService {
     return this.isHost;
   }
 
-  /**
-   * Creates a new synchronized room where the current user is Host
-   */
   public async createRoom(hostName?: string): Promise<{ success: boolean; roomId?: string; error?: string }> {
     if (hostName) this.setClientName(hostName);
-
     const playerState = usePlayerStore.getState();
 
     try {
@@ -86,17 +109,18 @@ class ListenTogetherService {
         body: JSON.stringify({
           hostId: this.clientId,
           hostName: this.clientName,
-          initialTrack: playerState.currentTrack,
+          initialTrack: compactTrack(playerState.currentTrack),
           isPlaying: playerState.isPlaying,
-          queue: playerState.queue,
-          activeQueueIndex: playerState.activeQueueIndex
-        })
+          queue: playerState.queue.slice(0, 50).map(compactTrack),
+          activeQueueIndex: playerState.activeQueueIndex,
+        }),
       });
 
       const data = await res.json();
       if (data.success && data.roomId) {
         this.currentRoomId = data.roomId;
         this.isHost = true;
+        this.consecutiveFailures = 0;
         this.startHostBroadcasting();
         return { success: true, roomId: data.roomId };
       }
@@ -107,9 +131,6 @@ class ListenTogetherService {
     }
   }
 
-  /**
-   * Joins an existing room using a 6-character room code
-   */
   public async joinRoom(roomId: string, listenerName?: string): Promise<{ success: boolean; error?: string; room?: RoomInfo }> {
     if (listenerName) this.setClientName(listenerName);
     const cleanId = roomId.trim().toUpperCase();
@@ -121,17 +142,17 @@ class ListenTogetherService {
         body: JSON.stringify({
           roomId: cleanId,
           clientId: this.clientId,
-          clientName: this.clientName
-        })
+          clientName: this.clientName,
+        }),
       });
 
       const data = await res.json();
       if (data.success && data.room) {
         this.currentRoomId = cleanId;
         this.isHost = Boolean(data.isHost);
+        this.consecutiveFailures = 0;
 
         if (!this.isHost) {
-          // Apply initial state from Host
           this.applyHostStateToPlayer(data.room.state);
           this.startListenerPolling();
         } else {
@@ -147,44 +168,39 @@ class ListenTogetherService {
     }
   }
 
-  /**
-   * Leaves active room and stops polling
-   */
   public leaveRoom(): void {
     this.stopPolling();
     this.currentRoomId = null;
     this.isHost = false;
-    this.lastSyncedTrackId = null;
+    this.consecutiveFailures = 0;
+    this.clockOffsetMs = 0;
   }
 
-  /**
-   * Host broadcast loop: pushes playback changes to server
-   */
   public broadcastHostState(force = false): void {
     if (!this.isHost || !this.currentRoomId) return;
-
     if (this.hostBroadcastThrottle && !force) return;
+    if (force && this.hostBroadcastThrottle) {
+      clearTimeout(this.hostBroadcastThrottle);
+      this.hostBroadcastThrottle = null;
+    }
 
     this.hostBroadcastThrottle = setTimeout(async () => {
       this.hostBroadcastThrottle = null;
       if (!this.isHost || !this.currentRoomId) return;
 
       const playerState = usePlayerStore.getState();
-      const currentTrack = playerState.currentTrack;
-      const isPlaying = playerState.isPlaying;
-
       try {
         await fetch(`${getApiBaseUrl()}/api/sync/room/${this.currentRoomId}/state`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             hostId: this.clientId,
-            currentTrack,
-            currentTime: (window as any)._singularityCurrentTime || 0,
-            isPlaying,
-            queue: playerState.queue,
-            activeQueueIndex: playerState.activeQueueIndex
-          })
+            currentTrack: compactTrack(playerState.currentTrack),
+            currentTime: timeStore.getCurrentTime(),
+            isPlaying: playerState.isPlaying,
+            queue: playerState.queue.slice(0, 50).map(compactTrack),
+            activeQueueIndex: playerState.activeQueueIndex,
+          }),
         });
       } catch (err) {
         console.error('[ListenTogether] Host broadcast failed:', err);
@@ -192,55 +208,98 @@ class ListenTogetherService {
     }, force ? 0 : 400);
   }
 
-  private startHostBroadcasting(): void {
-    this.stopPolling();
-    // Poll to keep listener list updated
-    this.pollInterval = setInterval(async () => {
-      if (!this.currentRoomId || !this.isHost) return;
-      try {
-        await fetch(`${getApiBaseUrl()}/api/sync/room/${this.currentRoomId}/poll?clientId=${this.clientId}`);
-      } catch {}
-    }, 4000);
+  private scheduleNextPoll(fn: () => Promise<void>, baseDelayMs: number): void {
+    if (!this.currentRoomId) return;
+    const hiddenMultiplier = typeof document !== 'undefined' && document.hidden ? 3 : 1;
+    const backoffMultiplier = Math.min(8, Math.pow(2, this.consecutiveFailures));
+    const delay = baseDelayMs * hiddenMultiplier * backoffMultiplier;
+    this.pollTimer = setTimeout(async () => {
+      this.pollTimer = null;
+      if (!this.currentRoomId) return;
+      await fn();
+      this.scheduleNextPoll(fn, baseDelayMs);
+    }, delay);
   }
 
-  /**
-   * Listener polling loop: synchronizes track, play state, and seek time
-   */
+  private startHostBroadcasting(): void {
+    this.stopPolling();
+    const tick = async () => {
+      if (!this.currentRoomId || !this.isHost) return;
+      const controller = new AbortController();
+      this.pollAbortController = controller;
+      try {
+        const res = await fetch(
+          `${getApiBaseUrl()}/api/sync/room/${this.currentRoomId}/poll?clientId=${encodeURIComponent(this.clientId)}`,
+          { signal: controller.signal }
+        );
+        if (res.ok) this.consecutiveFailures = 0;
+        else if (res.status === 404) this.leaveRoom();
+        else this.consecutiveFailures++;
+      } catch {
+        if (!controller.signal.aborted) this.consecutiveFailures++;
+      } finally {
+        if (this.pollAbortController === controller) this.pollAbortController = null;
+      }
+    };
+    this.scheduleNextPoll(tick, 4000);
+  }
+
   private startListenerPolling(): void {
     this.stopPolling();
-
-    this.pollInterval = setInterval(async () => {
+    const tick = async () => {
       if (!this.currentRoomId || this.isHost) return;
-
+      const controller = new AbortController();
+      this.pollAbortController = controller;
       const pollStart = performance.now();
+      const clientSendMs = Date.now();
       try {
-        const res = await fetch(`${getApiBaseUrl()}/api/sync/room/${this.currentRoomId}/poll?clientId=${this.clientId}`);
+        const res = await fetch(
+          `${getApiBaseUrl()}/api/sync/room/${this.currentRoomId}/poll?clientId=${encodeURIComponent(this.clientId)}`,
+          { signal: controller.signal }
+        );
         if (!res.ok) {
           if (res.status === 404) this.leaveRoom();
+          else this.consecutiveFailures++;
           return;
         }
 
         const data = await res.json();
         const roundTripMs = performance.now() - pollStart;
+        this.consecutiveFailures = 0;
+        if (typeof data.serverTime === 'number') {
+          const clientMidMs = clientSendMs + roundTripMs / 2;
+          this.clockOffsetMs = data.serverTime - clientMidMs;
+        }
         if (data.success && data.state) {
           this.applyHostStateToPlayer(data.state, roundTripMs / 2);
         }
       } catch (err) {
-        console.error('[ListenTogether] Listener poll failed:', err);
+        if (!controller.signal.aborted) {
+          this.consecutiveFailures++;
+          console.error('[ListenTogether] Listener poll failed:', err);
+        }
+      } finally {
+        if (this.pollAbortController === controller) this.pollAbortController = null;
       }
-    }, 1200);
+    };
+    this.scheduleNextPoll(tick, 1200);
   }
 
   private stopPolling(): void {
-    if (this.pollInterval) {
-      clearInterval(this.pollInterval);
-      this.pollInterval = null;
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.hostBroadcastThrottle) {
+      clearTimeout(this.hostBroadcastThrottle);
+      this.hostBroadcastThrottle = null;
+    }
+    if (this.pollAbortController) {
+      this.pollAbortController.abort();
+      this.pollAbortController = null;
     }
   }
 
-  /**
-   * Reconciles listener audio state with Host broadcast state
-   */
   private applyHostStateToPlayer(state: RoomState, networkLatencyMs = 50): void {
     if (this.isSyncingFromHost) return;
     this.isSyncingFromHost = true;
@@ -249,25 +308,21 @@ class ListenTogetherService {
       const playerStore = usePlayerStore.getState();
       const currentTrack = playerStore.currentTrack;
 
-      // 1. Sync Track Selection
       if (state.currentTrack && (!currentTrack || currentTrack.id !== state.currentTrack.id)) {
         playerStore.playTrack(state.currentTrack);
-        this.lastSyncedTrackId = state.currentTrack.id;
       }
 
-      // 2. Sync Play / Pause state
       if (playerStore.isPlaying !== state.isPlaying) {
         playerStore.setPlaying(state.isPlaying);
       }
 
-      // 3. Sync Millisecond Time with Clock Drift Compensation
-      const timeSinceHostUpdate = (Date.now() - state.updatedAt + networkLatencyMs) / 1000;
+      const estimatedServerNow = Date.now() + this.clockOffsetMs;
+      const timeSinceHostUpdate = Math.max(0, (estimatedServerNow - state.updatedAt + networkLatencyMs) / 1000);
       const targetTime = state.currentTime + (state.isPlaying ? timeSinceHostUpdate : 0);
 
-      const localTime = (window as any)._singularityCurrentTime || 0;
+      const localTime = timeStore.getCurrentTime();
       const drift = Math.abs(localTime - targetTime);
 
-      // Reconcile seek if drift exceeds 1.5 seconds or on track change
       if (drift > 1.5 && state.currentTrack) {
         audioEngine.seek(Math.max(0, targetTime));
       }

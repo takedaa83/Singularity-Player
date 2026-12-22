@@ -4,7 +4,8 @@ import { useToastStore } from '../../hooks/useToast';
 import { CheckCircle2, XCircle, Info, X } from 'lucide-react';
 
 export const ToastContainer: React.FC = () => {
-  const { toasts, removeToast } = useToastStore();
+  const toasts = useToastStore((s) => s.toasts);
+  const removeToast = useToastStore((s) => s.removeToast);
 
   const icons = {
     success: <CheckCircle2 className="w-4 h-4 text-emerald-400" />,

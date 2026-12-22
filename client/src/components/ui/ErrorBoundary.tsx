@@ -1,5 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { AlertTriangle, RefreshCw, Trash2, Home } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Trash2 } from 'lucide-react';
 
 interface Props {
   children: ReactNode;
@@ -29,22 +29,25 @@ export class ErrorBoundary extends Component<Props, State> {
 
   private handleReset = () => {
     this.setState({ hasError: false, error: null, errorInfo: null });
-    window.location.href = '/?t=' + Date.now();
+    window.location.reload();
   };
 
-  private handleClearCacheAndReload = () => {
+  private handleClearCacheAndReload = async () => {
     try {
       localStorage.clear();
       sessionStorage.clear();
       if ('caches' in window) {
-        caches.keys().then((names) => {
-          names.forEach((name) => caches.delete(name));
-        });
+        const names = await caches.keys();
+        await Promise.all(names.map((name) => caches.delete(name)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
       }
     } catch (e) {
       console.warn('Cache clearing error:', e);
     }
-    window.location.href = '/?t=' + Date.now();
+    window.location.reload();
   };
 
   public render() {

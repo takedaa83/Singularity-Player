@@ -1,44 +1,66 @@
-const CACHE_NAME = 'singularity-player-v1.8';
+const CACHE_NAME = 'singularity-player-v3.0.0';
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
+    caches.keys().then((keys) =>
+      Promise.all(
         keys.map((key) => {
           if (key !== CACHE_NAME) {
             return caches.delete(key);
           }
+          return undefined;
         })
-      );
-    })
+      )
+    )
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/')) {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
     return;
   }
 
-  // Network-first strategy for navigation/HTML requests
-  if (event.request.mode === 'navigate' || event.request.headers.get('accept')?.includes('text/html')) {
+  // Only cache same-origin HTTP(S) static assets — never cross-origin CDNs, APIs, or media ranges
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.origin !== self.location.origin) {
+    return;
+  }
+  if (url.pathname.startsWith('/api/') || request.headers.has('range')) {
+    return;
+  }
+
+  const safePut = (req, res) => {
+    if (!res || res.status !== 200 || res.type !== 'basic') return;
+    const copy = res.clone();
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.put(req, copy))
+      .catch(() => {});
+  };
+
+  // Network-first strategy for HTML navigations
+  if (request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
-      fetch(event.request)
+      fetch(request)
         .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
+          safePut(request, response);
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match(event.request);
+          const cached = await caches.match(request);
           if (cached) return cached;
-          const fallbackIndex = await caches.match('/index.html');
+          const fallbackIndex = (await caches.match('./index.html')) || (await caches.match('/index.html'));
           if (fallbackIndex) return fallbackIndex;
           return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
         })
@@ -46,32 +68,33 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static assets with safe Response fallback
-  event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // Fetch in background to update cache
-        fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
-          }
-        }).catch(() => {});
-        return cachedResponse;
-      }
+  // Cache-first for immutable Vite content-hashed assets
+  if (url.pathname.includes('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cachedResponse) => {
+        if (cachedResponse) return cachedResponse;
+        return fetch(request)
+          .then((networkResponse) => {
+            safePut(request, networkResponse);
+            return networkResponse;
+          })
+          .catch(() => new Response('', { status: 404, statusText: 'Not Found' }));
+      })
+    );
+    return;
+  }
 
-      return fetch(event.request)
+  // Stale-while-revalidate for other same-origin static files (icons, manifest, etc.)
+  event.respondWith(
+    caches.match(request).then((cachedResponse) => {
+      const fetchPromise = fetch(request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
+          safePut(request, networkResponse);
           return networkResponse;
         })
-        .catch(async () => {
-          const fallback = await caches.match(event.request);
-          if (fallback) return fallback;
-          return new Response('', { status: 404, statusText: 'Not Found' });
-        });
+        .catch(() => cachedResponse || new Response('', { status: 404, statusText: 'Not Found' }));
+
+      return cachedResponse || fetchPromise;
     })
   );
 });

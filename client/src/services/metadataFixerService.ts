@@ -17,19 +17,30 @@ export interface RepairedMetadata {
   year?: number | null;
 }
 
+const metadataCache = new Map<string, RepairedMetadata>();
+const MAX_METADATA_CACHE = 100;
+
 export async function fixTrackMetadata(track: Track): Promise<RepairedMetadata> {
   const cleanedTitle = cleanString(track.title || '');
   const cleanedArtist = (track.artist || '').replace(/^official\s+/i, '').trim();
 
   const query = `${cleanedArtist} ${cleanedTitle}`.trim();
+  const cacheKey = query.toLowerCase();
+  if (cacheKey && metadataCache.has(cacheKey)) {
+    return metadataCache.get(cacheKey)!;
+  }
+
   let coverArtUrl = track.coverArtUrl || track.coverUrl || null;
   let album = track.album || 'Single';
   let genre = track.genre;
   let year = track.year;
+  let matched = false;
 
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
   try {
     const searchUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=1`;
-    const res = await fetch(searchUrl);
+    const res = await fetch(searchUrl, { signal: controller.signal });
     if (res.ok) {
       const data = await res.json();
       if (data.results && data.results.length > 0) {
@@ -41,19 +52,34 @@ export async function fixTrackMetadata(track: Track): Promise<RepairedMetadata> 
         if (item.collectionName) album = item.collectionName;
         if (item.primaryGenreName) genre = item.primaryGenreName;
         if (item.releaseDate) year = new Date(item.releaseDate).getFullYear();
+        matched = true;
       }
     }
-  } catch (err) {
-    console.warn('[MetadataFixer] iTunes artwork lookup fallback:', err);
+  } catch (err: any) {
+    if (err?.name !== 'AbortError') {
+      console.warn('[MetadataFixer] iTunes artwork lookup fallback:', err);
+    }
+  } finally {
+    clearTimeout(timeoutId);
   }
 
-  return {
+  const repaired: RepairedMetadata = {
     title: cleanedTitle || track.title,
     artist: cleanedArtist || track.artist,
     album,
     coverArtUrl,
     coverUrl: coverArtUrl,
     genre,
-    year
+    year,
   };
+
+  if (matched && cacheKey) {
+    if (metadataCache.size >= MAX_METADATA_CACHE) {
+      const oldest = metadataCache.keys().next().value;
+      if (oldest !== undefined) metadataCache.delete(oldest);
+    }
+    metadataCache.set(cacheKey, repaired);
+  }
+
+  return repaired;
 }

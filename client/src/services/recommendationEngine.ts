@@ -7,11 +7,26 @@ let cachedSmartRecs: Track[] | null = null;
 
 // Worker instance & concurrency reference
 let workerInstance: Worker | null = null;
+let requestCounter = 0;
 let pendingCalculation: {
+  requestId: number;
   resolve: (value: { sections: RecommendationSection[]; smartRecs: Track[] }) => void;
   reject: (reason: any) => void;
 } | null = null;
 let activeCalculationPromise: Promise<{ sections: RecommendationSection[]; smartRecs: Track[] }> | null = null;
+
+interface LightweightTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  duration: number;
+  year?: number | null;
+  popularity?: number;
+  playCount?: number;
+  skipCount?: number;
+}
 
 const getWorker = (): Worker | null => {
   if (typeof window !== 'undefined' && !workerInstance) {
@@ -28,11 +43,11 @@ const getWorker = (): Worker | null => {
 };
 
 const runWorkerCalculation = (payload: {
-  tracks: Track[];
+  tracks: LightweightTrack[];
   favorites: string[];
   history: HistoryEntry[];
   sessions: PlaySession[];
-}): Promise<{ sections: RecommendationSection[]; smartRecs: Track[] }> => {
+}, fullTrackMap: Map<string, Track>): Promise<{ sections: RecommendationSection[]; smartRecs: Track[] }> => {
   return new Promise((resolve, reject) => {
     const worker = getWorker();
     if (!worker) {
@@ -40,16 +55,16 @@ const runWorkerCalculation = (payload: {
       return;
     }
 
-    // Cancel in-flight duplicate requests
     if (pendingCalculation) {
       pendingCalculation.reject(new Error('Newer calculation triggered'));
     }
 
-    pendingCalculation = { resolve, reject };
+    const requestId = ++requestCounter;
+    pendingCalculation = { requestId, resolve, reject };
 
     worker.onerror = (err) => {
       console.error('[Recommendation Engine Worker Error]:', err);
-      if (pendingCalculation) {
+      if (pendingCalculation && pendingCalculation.requestId === requestId) {
         pendingCalculation.reject(err);
         pendingCalculation = null;
       }
@@ -60,21 +75,28 @@ const runWorkerCalculation = (payload: {
     };
 
     worker.onmessage = (e: MessageEvent) => {
-      const { type, payload: responsePayload } = e.data;
+      const { type, requestId: respId, payload: responsePayload } = e.data || {};
+      if (!pendingCalculation || respId !== pendingCalculation.requestId) return;
+
       if (type === 'success') {
-        if (pendingCalculation) {
-          pendingCalculation.resolve(responsePayload);
-          pendingCalculation = null;
-        }
+        const hydrate = (ids: string[]) => ids.map((id) => fullTrackMap.get(id)).filter((t): t is Track => Boolean(t));
+        const sections: RecommendationSection[] = (responsePayload.sections || []).map((sec: any) => ({
+          ...sec,
+          tracks: hydrate(sec.trackIds || []),
+          sourceTrack: sec.sourceTrackId ? fullTrackMap.get(sec.sourceTrackId) : undefined,
+        }));
+        const smartRecs: Track[] = hydrate(responsePayload.smartRecIds || []);
+        const resolver = pendingCalculation.resolve;
+        pendingCalculation = null;
+        resolver({ sections, smartRecs });
       } else if (type === 'error') {
-        if (pendingCalculation) {
-          pendingCalculation.reject(new Error(responsePayload));
-          pendingCalculation = null;
-        }
+        const rejecter = pendingCalculation.reject;
+        pendingCalculation = null;
+        rejecter(new Error(responsePayload));
       }
     };
 
-    worker.postMessage({ type: 'calculate', payload });
+    worker.postMessage({ type: 'calculate', requestId, payload });
   });
 };
 
@@ -86,41 +108,48 @@ const calculateAll = async (): Promise<{ sections: RecommendationSection[]; smar
   activeCalculationPromise = (async () => {
     try {
       const db = await initDB();
-
-      // 1. Fetch tracks metadata (metadata array is small, required for full similarity matrix)
       const tracks = await db.getAll('tracks');
-      
-      // 2. Fetch favorites list
+      const fullTrackMap = new Map<string, Track>(tracks.map((t) => [t.id, t]));
+      const lightTracks: LightweightTrack[] = tracks.map((t) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        genre: t.genre,
+        duration: t.duration,
+        year: t.year,
+        popularity: t.popularity,
+        playCount: t.playCount,
+        skipCount: t.skipCount,
+      }));
+
       const favorites = await db.getAll('favorites');
 
-      // 3. Fetch only the most recent 100 history entries using reverse cursor
       const historyTx = db.transaction('history', 'readonly');
-      const historyIndex = historyTx.store.index('playedAt');
-      let historyCursor = await historyIndex.openCursor(null, 'prev');
+      let historyCursor = await historyTx.store.index('playedAt').openCursor(null, 'prev');
       const history: HistoryEntry[] = [];
       while (historyCursor && history.length < 100) {
         history.push(historyCursor.value);
         historyCursor = await historyCursor.continue();
       }
 
-      // 4. Fetch only the most recent 100 play sessions using reverse cursor
       const sessionsTx = db.transaction('playSessions', 'readonly');
-      const sessionsIndex = sessionsTx.store.index('startTime');
-      let sessionsCursor = await sessionsIndex.openCursor(null, 'prev');
+      let sessionsCursor = await sessionsTx.store.index('startTime').openCursor(null, 'prev');
       const sessions: PlaySession[] = [];
       while (sessionsCursor && sessions.length < 100) {
         sessions.push(sessionsCursor.value);
         sessionsCursor = await sessionsCursor.continue();
       }
 
-      const payload = {
-        tracks,
-        favorites: favorites.map((f) => f.trackId),
-        history,
-        sessions,
-      };
-
-      return await runWorkerCalculation(payload);
+      return await runWorkerCalculation(
+        {
+          tracks: lightTracks,
+          favorites: favorites.map((f) => f.trackId),
+          history,
+          sessions,
+        },
+        fullTrackMap
+      );
     } finally {
       activeCalculationPromise = null;
     }

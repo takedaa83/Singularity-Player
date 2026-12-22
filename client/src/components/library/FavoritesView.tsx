@@ -23,16 +23,16 @@ export const FavoritesView: React.FC<FavoritesViewProps> = ({ refreshTrigger, tr
     const loadFavorites = async () => {
       setLoading(true);
       try {
-        const favIds = await getAllFavorites();
-        const allTracks = await getAllTracks();
-        
-        // Find full track objects matching favIds
-        const favTracks = allTracks.filter(t => favIds.includes(t.id));
-        
-        // Maintain insertion order from favIds
-        const sortedFavTracks = favIds
-          .map(id => favTracks.find(t => t.id === id))
-          .filter((t): t is Track => !!t);
+        const [favIds, allTracks] = await Promise.all([getAllFavorites(), getAllTracks()]);
+        const trackMap = new Map<string, Track>();
+        for (const t of allTracks) trackMap.set(t.id, t);
+
+        // Maintain insertion order from favIds in O(T + F)
+        const sortedFavTracks: Track[] = [];
+        for (const id of favIds) {
+          const track = trackMap.get(id);
+          if (track) sortedFavTracks.push(track);
+        }
 
         setFavoriteTracks(sortedFavTracks);
       } catch (e) {

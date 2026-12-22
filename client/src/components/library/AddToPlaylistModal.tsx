@@ -21,6 +21,7 @@ import { Track, Playlist } from '../../types';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { useToast } from '../../hooks/useToast';
 import { AbstractPlaylistCover } from './AbstractPlaylistCover';
+import { api } from '../../utils/api';
 
 interface AddToPlaylistModalProps {
   isOpen: boolean;
@@ -58,20 +59,32 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
       return;
     }
 
+    let cancelled = false;
     const loadData = async () => {
       setLoading(true);
       try {
         const data = await getAllPlaylists();
-        setPlaylists(data);
+        if (!cancelled) setPlaylists(data);
       } catch (err) {
         console.error('Failed to load playlists:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     loadData();
-  }, [isOpen]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, getAllPlaylists]);
+
+  const playlistTrackSets = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const pl of playlists) {
+      map.set(pl.id, new Set(pl.trackIds || []));
+    }
+    return map;
+  }, [playlists]);
 
   // Filter playlists
   const filteredPlaylists = useMemo(() => {
@@ -135,7 +148,7 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
   const handleCreateAndAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPlaylistName.trim()) {
-      toast('Please enter a playlist name', 'warning');
+      toast('Please enter a playlist name', 'info');
       return;
     }
 
@@ -191,15 +204,17 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
       onClose={onClose}
       maxWidth="sm"
       fullWidth
-      PaperProps={{
-        sx: {
-          background: 'linear-gradient(180deg, #13161f 0%, #0c0e14 100%)',
-          borderRadius: '20px',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8), 0 0 1px 1px rgba(255, 255, 255, 0.08)',
-          color: '#ffffff',
-          overflow: 'hidden',
-          m: 2,
+      slotProps={{
+        paper: {
+          sx: {
+            background: 'linear-gradient(180deg, #13161f 0%, #0c0e14 100%)',
+            borderRadius: '20px',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8), 0 0 1px 1px rgba(255, 255, 255, 0.08)',
+            color: '#ffffff',
+            overflow: 'hidden',
+            m: 2,
+          },
         },
       }}
     >
@@ -247,10 +262,11 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
         {previewTrack && (
           <div className="px-6 py-3 bg-white/[0.02] border-b border-white/[0.04] flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-neutral-900 border border-white/10 relative">
-              {previewTrack.coverArtUrl ? (
+              {api.coverUrl(previewTrack.coverArtUrl, previewTrack.videoId) ? (
                 <img
-                  src={previewTrack.coverArtUrl}
+                  src={api.coverUrl(previewTrack.coverArtUrl, previewTrack.videoId)!}
                   alt={previewTrack.title}
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -430,9 +446,10 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
             </div>
           ) : (
             filteredPlaylists.map((pl) => {
+              const idSet = playlistTrackSets.get(pl.id);
               const allSelectedAlreadyAdded =
                 tracks.length > 0 &&
-                tracks.every((t) => pl.trackIds?.includes(t.id));
+                tracks.every((t) => idSet?.has(t.id));
 
               return (
                 <button

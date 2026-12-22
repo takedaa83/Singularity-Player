@@ -35,8 +35,11 @@ import { api } from '../../utils/api';
 
 // ─── Individual Download Item ────────────────────────────────────────
 
-const DownloadItem: React.FC<{ item: DownloadQueueItem }> = ({ item }) => {
-  const { cancel, pause, resume, retry } = useDownloadStore();
+const DownloadItem: React.FC<{ item: DownloadQueueItem }> = React.memo(({ item }) => {
+  const cancel = useDownloadStore((s) => s.cancel);
+  const pause = useDownloadStore((s) => s.pause);
+  const resume = useDownloadStore((s) => s.resume);
+  const retry = useDownloadStore((s) => s.retry);
 
   const statusColors: Record<string, string> = {
     queued: tokens.colors.textTertiary,
@@ -209,7 +212,7 @@ const DownloadItem: React.FC<{ item: DownloadQueueItem }> = ({ item }) => {
       </Box>
     </Box>
   );
-};
+});
 
 // ─── Download Section ────────────────────────────────────────────────
 

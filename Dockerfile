@@ -15,7 +15,8 @@ COPY package*.json ./
 COPY client/package*.json ./client/
 COPY server/package*.json ./server/
 
-# Install all dependencies (including devDependencies for build)
+# Install all dependencies (skip Electron binary download inside server/web Docker image)
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 RUN npm ci
 
 # Copy source files
@@ -53,12 +54,17 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/client/dist ./client/dist
 
-# Default uploads directory
-RUN mkdir -p uploads/tracks uploads/covers
+# Persistent data directory aligned with server/src/utils/paths.ts
+RUN mkdir -p /app/data/uploads/tracks /app/data/uploads/covers /app/data/sync /app/data/lyrics /app/data/tracks_cache
 
 ENV NODE_ENV=production
 ENV PORT=8000
+ENV SINGULARITY_DATA_DIR=/app/data
+ENV NODE_OPTIONS=--max-old-space-size=384
 
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
 
 CMD ["node", "server/dist/index.js"]

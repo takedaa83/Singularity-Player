@@ -2,11 +2,6 @@ import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion';
 import { api } from '../../utils/api';
 import { useNavigate } from 'react-router-dom';
-import { gsap } from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import { TextPlugin } from 'gsap/TextPlugin';
-
-gsap.registerPlugin(ScrollTrigger, TextPlugin);
 import {
   Box,
   Typography,
@@ -19,30 +14,28 @@ import {
 } from '@mui/material';
 import { alpha } from '../../theme/muiTheme';
 import {
-  PlayArrow as PlayArrowIcon,
-  Pause as PauseIcon,
-  SkipPrevious as SkipPreviousIcon,
-  SkipNext as SkipNextIcon,
-  Search as SearchIcon,
-  CloudUpload as UploadIcon,
-  Equalizer as EqualizerIcon,
-  Download as DownloadIcon,
-  Settings as SettingsIcon,
-  LibraryMusic as LibraryIcon,
-  MusicNote as MusicNoteIcon,
-  Favorite as FavoriteIcon,
-  QueueMusic as QueueMusicIcon,
-  AccessTime as AccessTimeIcon,
-  Explore as ExploreIcon,
-  PlayCircle as PlayCircleIcon,
-  FitnessCenter as FitnessCenterIcon,
-  SelfImprovement as SelfImprovementIcon,
-  Spa as SpaIcon,
-  Celebration as CelebrationIcon,
-  NightsStay as NightsStayIcon,
-  ChevronLeft as ChevronLeft,
-  ChevronRight as ChevronRight,
-} from '@mui/icons-material';
+  Play,
+  Pause,
+  Search,
+  CloudUpload,
+  SlidersHorizontal,
+  Download,
+  Settings,
+  Library,
+  Music,
+  Heart,
+  ListMusic,
+  Clock,
+  Compass,
+  PlayCircle,
+  Dumbbell,
+  Brain,
+  Sparkles,
+  PartyPopper,
+  Moon,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { tokens } from '../../theme/muiTheme';
 import { formatDuration } from '../../utils/formatDuration';
 import { usePlayerStore } from '../../stores/playerStore';
@@ -160,58 +153,23 @@ export const TrackScrollRowItem: React.FC<{
   currentTrack: Track | null;
   isPlaying: boolean;
   onPlay: (track: Track) => void;
-  hoveredTrackId: string | null;
-  setHoveredTrackId: (id: string | null) => void;
-}> = React.memo(({ track, idx, currentTrack, isPlaying, onPlay, hoveredTrackId, setHoveredTrackId }) => {
+}> = React.memo(({ track, idx, currentTrack, isPlaying, onPlay }) => {
   const navigate = useNavigate();
   const addToQueue = usePlayerStore(state => state.addToQueue);
   const playNext = usePlayerStore(state => state.playNext);
-  const favorites = usePlayerStore(state => state.favorites);
+  const liked = usePlayerStore(state => Boolean(state.favorites?.includes(track.id)));
   const { toggleFavorite } = useLibraryDB();
   const { toast } = useToast();
   const [contextMenuPosition, setContextMenuPosition] = React.useState<{ top: number; left: number } | null>(null);
   const [showAddToPlaylist, setShowAddToPlaylist] = React.useState(false);
 
   const isActive = currentTrack?.id === track.id;
-  const liked = favorites?.includes(track.id) || false;
 
-  const hoverTimeoutRef = useRef<any>(null);
+  const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  const handleMouseEnter = () => {
-    setHoveredTrackId(track.id);
-
-    // If a track is already playing in the app, do not overlay preview audio
-    if (isPlaying) return;
-
-    const rawUrl = track.streamUrl;
-    const streamUrl = rawUrl 
-      ? (rawUrl.startsWith('http') ? rawUrl : `${api.baseUrl}${rawUrl}`) 
-      : (track.videoId ? `${api.baseUrl}/api/yt/stream/${track.videoId}` : null);
-
-    if (!streamUrl) return;
-
-    hoverTimeoutRef.current = setTimeout(() => {
-      if (previewAudioRef.current) {
-        try {
-          previewAudioRef.current.pause();
-          previewAudioRef.current.src = '';
-        } catch {}
-      }
-      const audio = new Audio(streamUrl);
-      audio.volume = 0.15;
-      previewAudioRef.current = audio;
-      audio.play().catch((e) => {
-        if (e.name !== 'AbortError' && e.name !== 'NotAllowedError') {
-          console.warn('Preview audio playback failed or was interrupted:', e);
-        }
-      });
-    }, 600);
-  };
-
-  const handleMouseLeave = () => {
-    setHoveredTrackId(null);
-    if (hoverTimeoutRef.current) {
+  const stopPreview = () => {
+    if (hoverTimeoutRef.current !== null) {
       clearTimeout(hoverTimeoutRef.current);
       hoverTimeoutRef.current = null;
     }
@@ -225,19 +183,39 @@ export const TrackScrollRowItem: React.FC<{
   };
 
   useEffect(() => {
-    return () => {
-      if (hoverTimeoutRef.current) {
-        clearTimeout(hoverTimeoutRef.current);
-      }
-      if (previewAudioRef.current) {
-        try {
-          previewAudioRef.current.pause();
-          previewAudioRef.current.src = '';
-        } catch {}
-        previewAudioRef.current = null;
-      }
-    };
-  }, []);
+    if (isPlaying) stopPreview();
+  }, [isPlaying]);
+
+  const handleMouseEnter = () => {
+    if (usePlayerStore.getState().isPlaying) return;
+
+    const rawUrl = track.streamUrl;
+    const streamUrl = rawUrl 
+      ? (rawUrl.startsWith('http') ? rawUrl : `${api.baseUrl}${rawUrl}`) 
+      : (track.videoId ? `${api.baseUrl}/api/yt/stream/${track.videoId}` : null);
+
+    if (!streamUrl) return;
+
+    hoverTimeoutRef.current = setTimeout(() => {
+      hoverTimeoutRef.current = null;
+      if (usePlayerStore.getState().isPlaying) return;
+      stopPreview();
+      const audio = new Audio(streamUrl);
+      audio.volume = 0.15;
+      previewAudioRef.current = audio;
+      audio.play().catch((e) => {
+        if (e.name !== 'AbortError' && e.name !== 'NotAllowedError') {
+          console.warn('Preview audio playback failed or was interrupted:', e);
+        }
+      });
+    }, 600);
+  };
+
+  const handleMouseLeave = () => {
+    stopPreview();
+  };
+
+  useEffect(() => stopPreview, []);
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -334,6 +312,7 @@ export const TrackScrollRowItem: React.FC<{
               src={api.coverUrl(track.coverArtUrl, track.videoId)!}
               alt={`${track.title} cover`}
               loading="lazy"
+              decoding="async"
               className="track-cover-img"
               onError={(e: any) => {
                 const target = e.currentTarget;
@@ -358,7 +337,7 @@ export const TrackScrollRowItem: React.FC<{
                 justifyContent: 'center',
               }}
             >
-              <MusicNoteIcon sx={{ fontSize: 32, color: tokens.colors.textTertiary }} />
+              <Music size={32} color={tokens.colors.textTertiary} />
             </Box>
           )}
           {/* Active playing indicator with real Web Audio frequency bars */}
@@ -406,9 +385,9 @@ export const TrackScrollRowItem: React.FC<{
             }}
           >
             {isActive && isPlaying ? (
-              <PauseIcon sx={{ fontSize: 22, color: '#fff' }} />
+              <Pause size={22} color="#fff" fill="#fff" />
             ) : (
-              <PlayArrowIcon sx={{ fontSize: 22, color: '#fff', ml: 0.2 }} />
+              <Play size={22} color="#fff" fill="#fff" style={{ marginLeft: 2 }} />
             )}
           </Box>
         </Box>
@@ -446,32 +425,34 @@ export const TrackScrollRowItem: React.FC<{
           {track.artist}
         </Typography>
       </Box>
-      <TrackContextMenu
-        track={track}
-        anchorPosition={contextMenuPosition}
-        onClose={() => setContextMenuPosition(null)}
-        onPlay={() => onPlay(track)}
-        onAddToPlaylist={() => setShowAddToPlaylist(true)}
-        onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
-        onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
-        onToggleFavorite={handleFavoriteClick}
-        onDownload={async () => {
-          try {
-            useDownloadStore.getState().enqueue(track);
-            toast('Added to download queue', 'info');
-          } catch (err) {
-            console.error('Download enqueue failed:', err);
-          }
-        }}
-        onAddToBatch={() => {
-          useBatchStore.getState().addTrack(track);
-          toast('Added to Batch Packager', 'success');
-        }}
-        onGoToArtist={() => navigate(`/artist/${encodeURIComponent(track.artist)}`)}
-        onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
-        isFavorite={liked}
-        onCreateSimilarPlaylist={handleCreateSimilarPlaylist}
-      />
+      {contextMenuPosition && (
+        <TrackContextMenu
+          track={track}
+          anchorPosition={contextMenuPosition}
+          onClose={() => setContextMenuPosition(null)}
+          onPlay={() => onPlay(track)}
+          onAddToPlaylist={() => setShowAddToPlaylist(true)}
+          onAddToQueue={() => { addToQueue(track); toast('Added to queue', 'info'); }}
+          onPlayNext={() => { playNext(track); toast('Will play next', 'info'); }}
+          onToggleFavorite={handleFavoriteClick}
+          onDownload={async () => {
+            try {
+              useDownloadStore.getState().enqueue(track);
+              toast('Added to download queue', 'info');
+            } catch (err) {
+              console.error('Download enqueue failed:', err);
+            }
+          }}
+          onAddToBatch={() => {
+            useBatchStore.getState().addTrack(track);
+            toast('Added to Batch Packager', 'success');
+          }}
+          onGoToArtist={() => navigate(`/artist/${encodeURIComponent(track.artist)}`)}
+          onGoToAlbum={() => navigate(`/album/${encodeURIComponent(track.album)}?artist=${encodeURIComponent(track.artist)}`)}
+          isFavorite={liked}
+          onCreateSimilarPlaylist={handleCreateSimilarPlaylist}
+        />
+      )}
 
       {showAddToPlaylist && (
         <AddToPlaylistModal
@@ -485,80 +466,48 @@ export const TrackScrollRowItem: React.FC<{
 });
 TrackScrollRowItem.displayName = 'TrackScrollRowItem';
 
-const RealAudioBars: React.FC<{ color?: string }> = ({ color }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { getAnalyser } = useAudioEngine();
-
-  useEffect(() => {
-    let animId: number;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const render = () => {
-      const analyser = getAnalyser();
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = color || 'var(--primary, #f59e0b)';
-
-      if (analyser) {
-        const bufferLength = analyser.frequencyBinCount;
-        const dataArray = new Uint8Array(bufferLength);
-        analyser.getByteFrequencyData(dataArray);
-
-        const b1 = Math.max(0.2, (dataArray[2] || 0) / 255);
-        const b2 = Math.max(0.2, (dataArray[8] || 0) / 255);
-        const b3 = Math.max(0.2, (dataArray[16] || 0) / 255);
-
-        const barWidth = 3;
-        const gap = 2;
-
-        ctx.fillRect(0, canvas.height * (1 - b1), barWidth, canvas.height * b1);
-        ctx.fillRect(barWidth + gap, canvas.height * (1 - b2), barWidth, canvas.height * b2);
-        ctx.fillRect((barWidth + gap) * 2, canvas.height * (1 - b3), barWidth, canvas.height * b3);
-      } else {
-        ctx.fillRect(0, canvas.height - 4, 3, 4);
-        ctx.fillRect(5, canvas.height - 10, 3, 10);
-        ctx.fillRect(10, canvas.height - 6, 3, 6);
-      }
-
-      animId = requestAnimationFrame(render);
-    };
-
-    render();
-    return () => cancelAnimationFrame(animId);
-  }, [getAnalyser, color]);
-
-  return <canvas ref={canvasRef} width={13} height={14} className="inline-block shrink-0 ml-1.5" />;
-};
+const RealAudioBars: React.FC<{ color?: string }> = React.memo(({ color }) => {
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
+  return (
+    <span
+      className="inline-flex items-end gap-[2px] h-[14px] w-[13px] shrink-0 ml-1.5"
+      style={{ color: color || 'var(--primary, #f59e0b)' }}
+      aria-hidden="true"
+    >
+      <span className={`w-[3px] h-full rounded-t-sm bg-current origin-bottom ${isPlaying ? 'equalizer-bar-1' : 'scale-y-[0.3]'}`} />
+      <span className={`w-[3px] h-full rounded-t-sm bg-current origin-bottom ${isPlaying ? 'equalizer-bar-2' : 'scale-y-[0.6]'}`} />
+      <span className={`w-[3px] h-full rounded-t-sm bg-current origin-bottom ${isPlaying ? 'equalizer-bar-3' : 'scale-y-[0.4]'}`} />
+    </span>
+  );
+});
+RealAudioBars.displayName = 'RealAudioBars';
 
 interface QuickPlayGridItemProps {
   item: any;
   idx: number;
   featured?: boolean;
   handlePlayQuickItem: (item: any) => void;
-  hoveredId: string | null;
-  setHoveredId: (id: string | null) => void;
 }
 
-const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
+const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = React.memo(({
   item,
   idx,
   handlePlayQuickItem,
 }) => {
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const isCurrentPlaying = item.type === 'track' && currentTrack?.id === item.track.id;
+  const trackId = item.type === 'track' ? item.track?.id : undefined;
+  const isCurrentPlaying = usePlayerStore((s) => Boolean(trackId && s.currentTrack?.id === trackId));
+  const isPlaying = usePlayerStore((s) => Boolean(trackId && s.currentTrack?.id === trackId && s.isPlaying));
+  const isFavorite = usePlayerStore((s) => Boolean(trackId && s.favorites?.includes(trackId)));
   const isCurrentlyActive = isCurrentPlaying && isPlaying;
 
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number } | null>(null);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const playNext = usePlayerStore((s) => s.playNext);
-  const favorites = usePlayerStore((s) => s.favorites);
   const { toggleFavorite } = useLibraryDB();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const resolvedImage = item.image ? api.coverUrl(item.image, item.track?.videoId) : null;
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -634,7 +583,7 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
                 justifyContent: 'center',
               }}
             >
-              <FavoriteIcon sx={{ color: '#fff', fontSize: 26 }} />
+              <Heart size={26} color="#fff" fill="#fff" />
             </Box>
           ) : item.type === 'vibe' ? (
             <Box
@@ -647,13 +596,15 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
                 justifyContent: 'center',
               }}
             >
-              <MusicNoteIcon sx={{ color: '#fff', fontSize: 26 }} />
+              <Music size={26} color="#fff" />
             </Box>
-          ) : item.image ? (
+          ) : resolvedImage ? (
             <Box
               component="img"
-              src={item.image}
+              src={resolvedImage}
               alt={item.title}
+              loading="lazy"
+              decoding="async"
               sx={{
                 width: '100%',
                 height: '100%',
@@ -672,7 +623,7 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
                 justifyContent: 'center',
               }}
             >
-              <MusicNoteIcon sx={{ color: 'rgba(255,255,255,0.4)', fontSize: 24 }} />
+              <Music size={24} color="rgba(255,255,255,0.4)" />
             </Box>
           )}
         </Box>
@@ -736,9 +687,9 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
           }}
         >
           {isCurrentlyActive ? (
-            <PauseIcon sx={{ fontSize: 20, color: '#000000' }} />
+            <Pause size={20} color="#000000" fill="#000000" />
           ) : (
-            <PlayArrowIcon sx={{ fontSize: 20, ml: 0.2, color: '#000000' }} />
+            <Play size={20} color="#000000" fill="#000000" style={{ marginLeft: 2 }} />
           )}
         </Box>
 
@@ -753,13 +704,12 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
             onAddToQueue={() => { addToQueue(item.track); toast('Added to queue', 'info'); }}
             onPlayNext={() => { playNext(item.track); toast('Will play next', 'info'); }}
             onToggleFavorite={async () => {
-              const liked = favorites?.includes(item.track.id) || false;
               await toggleFavorite(item.track.id);
-              toast(liked ? 'Removed from favorites' : 'Added to favorites', 'success');
+              toast(isFavorite ? 'Removed from favorites' : 'Added to favorites', 'success');
             }}
             onGoToArtist={() => navigate(`/artist/${encodeURIComponent(item.track.artist)}`)}
             onGoToAlbum={() => navigate(`/album/${encodeURIComponent(item.track.album)}?artist=${encodeURIComponent(item.track.artist)}`)}
-            isFavorite={favorites?.includes(item.track.id) || false}
+            isFavorite={isFavorite}
           />
         )}
 
@@ -773,11 +723,11 @@ const QuickPlayGridItem: React.FC<QuickPlayGridItemProps> = ({
       </Box>
     </motion.div>
   );
-};
+});
+QuickPlayGridItem.displayName = 'QuickPlayGridItem';
 
 const TrackScrollRow: React.FC<TrackScrollRowProps> = React.memo(
   ({ tracks, currentTrack, isPlaying, onPlay }) => {
-    const [hoveredTrackId, setHoveredTrackId] = useState<string | null>(null);
     const [showArrows, setShowArrows] = useState(false);
     const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -845,8 +795,6 @@ const TrackScrollRow: React.FC<TrackScrollRowProps> = React.memo(
               currentTrack={currentTrack}
               isPlaying={isPlaying}
               onPlay={onPlay}
-              hoveredTrackId={hoveredTrackId}
-              setHoveredTrackId={setHoveredTrackId}
             />
           ))}
         </Box>
@@ -1120,6 +1068,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   }, [favoriteTracks, playTrack, handleGenerateVibe, toast]);
 
   useEffect(() => {
+    let cancelled = false;
     const loadData = async () => {
       try {
         const [tracks, favIds, playlists, history, onRepeat, heavyRotation, forgottenGems, smartRecs] = await Promise.all([
@@ -1132,6 +1081,10 @@ export const HomePage: React.FC<HomePageProps> = ({
           getForgottenGems(12),
           recommendationEngine.getSmartRecommendations(),
         ]);
+        if (cancelled) return;
+
+        const trackMap = new Map<string, Track>();
+        for (const tr of tracks) trackMap.set(tr.id, tr);
 
         setTotalTracks(tracks.length);
         setTotalPlaylists(playlists.length);
@@ -1146,190 +1099,94 @@ export const HomePage: React.FC<HomePageProps> = ({
         }
         setSmartRecommendedTracks(recs);
 
-        // Compute hours listened from track durations in history
         let totalSeconds = 0;
         for (const entry of history) {
-          const t = tracks.find((tr) => tr.id === entry.trackId);
+          const t = trackMap.get(entry.trackId);
           if (t) totalSeconds += t.duration;
         }
         setHoursListened(Math.round((totalSeconds / 3600) * 10) / 10);
 
-        // Recent tracks from history (unique, max 12)
         const uniqueRecent: Track[] = [];
         const seen = new Set<string>();
         for (const entry of history) {
           if (!seen.has(entry.trackId)) {
             seen.add(entry.trackId);
-            const t = tracks.find((tr) => tr.id === entry.trackId);
+            const t = trackMap.get(entry.trackId);
             if (t) uniqueRecent.push(t);
           }
           if (uniqueRecent.length >= 12) break;
         }
         setRecentTracks(uniqueRecent);
 
-        // Favorite tracks
-        const favTracks = favIds
-          .map((id) => tracks.find((t) => t.id === id))
-          .filter((t): t is Track => !!t)
-          .slice(0, 12);
+        const favTracks: Track[] = [];
+        for (const id of favIds) {
+          const t = trackMap.get(id);
+          if (t) favTracks.push(t);
+          if (favTracks.length >= 12) break;
+        }
         setFavoriteTracks(favTracks);
 
-        // Trigger recommendations calculation
         await fetchRecommendations();
       } catch (e) {
-        console.error('HomePage data load error:', e);
+        if (!cancelled) console.error('HomePage data load error:', e);
       }
     };
     loadData();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const greeting = useMemo(() => getGreeting(), []);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // Scoped lightweight hover tilt on the primary hero card only (RAF-throttled, no GSAP fighting Framer Motion)
   useEffect(() => {
-    if (!containerRef.current) return;
+    const heroEl = containerRef.current?.querySelector('.gsap-hero') as HTMLElement | null;
+    if (!heroEl) return;
 
-    const ctx = gsap.context(() => {
-      // 1. Entrance timeline
-      const tl = gsap.timeline({ defaults: { ease: 'power3.out' } });
-      
-      tl.fromTo('.gsap-hero', 
-        { opacity: 0, scale: 0.97, y: 25 },
-        { opacity: 1, scale: 1, y: 0, duration: 0.9, delay: 0.15 }
-      );
-      
-      tl.fromTo('.gsap-stat-card',
-        { opacity: 0, y: 30, scale: 0.96 },
-        { opacity: 1, y: 0, scale: 1, duration: 0.5, stagger: 0.08 },
-        '-=0.5'
-      );
-      
-      tl.fromTo('.gsap-section',
-        { opacity: 0, y: 25 },
-        { opacity: 1, y: 0, duration: 0.7, stagger: 0.12 },
-        '-=0.3'
-      );
+    heroEl.style.transition = 'transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)';
+    let rafId: number | null = null;
+    let cachedRect: DOMRect | null = null;
+    let lastX = 0;
+    let lastY = 0;
 
-      // 2. Title Text Typing Effect (using TextPlugin)
-      const titleEl = document.querySelector('.gsap-type-title');
-      if (titleEl) {
-        gsap.to(titleEl, {
-          duration: 1.5,
-          text: "Discover your next favorite song",
-          ease: "power1.inOut",
-          delay: 0.2
-        });
+    const handleMouseEnter = () => {
+      cachedRect = heroEl.getBoundingClientRect();
+    };
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!cachedRect) cachedRect = heroEl.getBoundingClientRect();
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!cachedRect || cachedRect.width === 0 || cachedRect.height === 0) return;
+        const x = lastX - cachedRect.left;
+        const y = lastY - cachedRect.top;
+        const rotateY = ((x - cachedRect.width / 2) / (cachedRect.width / 2)) * 4;
+        const rotateX = -((y - cachedRect.height / 2) / (cachedRect.height / 2)) * 4;
+        heroEl.style.transform = `perspective(900px) rotateX(${rotateX.toFixed(2)}deg) rotateY(${rotateY.toFixed(2)}deg) scale(1.005)`;
+      });
+    };
+    const handleMouseLeave = () => {
+      cachedRect = null;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
       }
-      
-      const greetingEl = document.querySelector('.gsap-type-greeting');
-      if (greetingEl) {
-        gsap.to(greetingEl, {
-          duration: 0.9,
-          text: greeting + " · Explore",
-          ease: "power1.inOut",
-          delay: 0.05
-        });
-      }
+      heroEl.style.transform = '';
+    };
 
-      // 3. Organic background blob movements inside Discover Hero
-      const blobs = document.querySelectorAll('.gsap-blob');
-      blobs.forEach((blob) => {
-        const animateBlob = (el: Element) => {
-          gsap.to(el, {
-            x: gsap.utils.random(-70, 70),
-            y: gsap.utils.random(-70, 70),
-            scale: gsap.utils.random(0.85, 1.25),
-            rotation: gsap.utils.random(-180, 180),
-            duration: gsap.utils.random(7, 13),
-            ease: "sine.inOut",
-            onComplete: () => animateBlob(el),
-          });
-        };
-        animateBlob(blob);
-      });
-
-      // 4. Scroll-Triggered Stat Counters (Numbers)
-      const counters = document.querySelectorAll('.gsap-counter');
-      counters.forEach((counter) => {
-        const targetVal = parseFloat(counter.getAttribute('data-target') || '0');
-        if (targetVal > 0) {
-          const obj = { val: 0 };
-          gsap.to(obj, {
-            val: targetVal,
-            duration: 1.6,
-            ease: "power3.out",
-            scrollTrigger: {
-              trigger: counter,
-              start: "top 95%",
-              toggleActions: "play none none none"
-            },
-            onUpdate: () => {
-              const decimals = targetVal % 1 === 0 ? 0 : 1;
-              counter.textContent = obj.val.toFixed(decimals);
-            }
-          });
-        } else {
-          counter.textContent = '0';
-        }
-      });
-
-      // 5. 3D Parallax Tilt Effect — scoped exclusively to Hero card with proper listener teardown
-      const listeners: Array<{ el: HTMLElement; move: (e: MouseEvent) => void; leave: () => void }> = [];
-      const tiltCards = containerRef.current ? containerRef.current.querySelectorAll('.gsap-hero') : [];
-      
-      tiltCards.forEach((card) => {
-        const el = card as HTMLElement;
-        
-        el.style.transition = 'transformBorder 0.3s ease, borderColor 0.3s ease, boxShadow 0.3s ease';
-
-        const handleMouseMove = (e: MouseEvent) => {
-          const rect = el.getBoundingClientRect();
-          const x = e.clientX - rect.left;
-          const y = e.clientY - rect.top;
-          const width = rect.width;
-          const height = rect.height;
-          
-          const rotateY = ((x - width / 2) / (width / 2)) * 6; // max 6 deg
-          const rotateX = -((y - height / 2) / (height / 2)) * 6; // max 6 deg
-          
-          gsap.to(el, {
-            rotateX: rotateX,
-            rotateY: rotateY,
-            transformPerspective: 800,
-            scale: 1.01,
-            ease: "power2.out",
-            duration: 0.35,
-            overwrite: "auto"
-          });
-        };
-        
-        const handleMouseLeave = () => {
-          gsap.to(el, {
-            rotateX: 0,
-            rotateY: 0,
-            scale: 1,
-            ease: "power3.out",
-            duration: 0.5,
-            overwrite: "auto"
-          });
-        };
-        
-        el.addEventListener('mousemove', handleMouseMove);
-        el.addEventListener('mouseleave', handleMouseLeave);
-        listeners.push({ el, move: handleMouseMove, leave: handleMouseLeave });
-      });
-
-      return () => {
-        listeners.forEach(({ el, move, leave }) => {
-          el.removeEventListener('mousemove', move);
-          el.removeEventListener('mouseleave', leave);
-        });
-      };
-    }, containerRef);
-
-    return () => ctx.revert();
-  }, [totalTracks, totalFavorites, totalPlaylists, hoursListened, greeting]);
+    heroEl.addEventListener('mouseenter', handleMouseEnter);
+    heroEl.addEventListener('mousemove', handleMouseMove);
+    heroEl.addEventListener('mouseleave', handleMouseLeave);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      heroEl.removeEventListener('mouseenter', handleMouseEnter);
+      heroEl.removeEventListener('mousemove', handleMouseMove);
+      heroEl.removeEventListener('mouseleave', handleMouseLeave);
+    };
+  }, []);
 
   const handlePlayTrack = useCallback(
     (track: Track) => {
@@ -1358,28 +1215,28 @@ export const HomePage: React.FC<HomePageProps> = ({
   const stats = useMemo(
     () => [
       {
-        icon: <MusicNoteIcon />,
+        icon: <Music size={24} />,
         label: 'Total Tracks',
         value: totalTracks,
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.violet, 0.15)}, ${alpha(tokens.colors.accent.blue, 0.08)})`,
         color: tokens.colors.accent.violet,
       },
       {
-        icon: <FavoriteIcon />,
+        icon: <Heart size={24} />,
         label: 'Favorites',
         value: totalFavorites,
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.pink, 0.15)}, ${alpha(tokens.colors.accent.red, 0.08)})`,
         color: tokens.colors.accent.pink,
       },
       {
-        icon: <QueueMusicIcon />,
+        icon: <ListMusic size={24} />,
         label: 'Playlists',
         value: totalPlaylists,
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.cyan, 0.15)}, ${alpha(tokens.colors.accent.emerald, 0.08)})`,
         color: tokens.colors.accent.cyan,
       },
       {
-        icon: <AccessTimeIcon />,
+        icon: <Clock size={24} />,
         label: 'Hours Listened',
         value: hoursListened,
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.amber, 0.15)}, ${alpha(tokens.colors.accent.red, 0.08)})`,
@@ -1393,37 +1250,37 @@ export const HomePage: React.FC<HomePageProps> = ({
   const quickActions: QuickAction[] = useMemo(
     () => [
       {
-        icon: <SearchIcon sx={{ fontSize: 28 }} />,
+        icon: <Search size={28} />,
         label: 'Search',
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.violet, 0.25)}, ${alpha(tokens.colors.accent.blue, 0.12)})`,
         onClick: onSearchFocus,
       },
       {
-        icon: <UploadIcon sx={{ fontSize: 28 }} />,
+        icon: <CloudUpload size={28} />,
         label: 'Upload Music',
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.cyan, 0.25)}, ${alpha(tokens.colors.accent.emerald, 0.12)})`,
         onClick: onUploadClick,
       },
       {
-        icon: <EqualizerIcon sx={{ fontSize: 28 }} />,
+        icon: <SlidersHorizontal size={28} />,
         label: 'Equalizer',
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.amber, 0.25)}, ${alpha(tokens.colors.accent.red, 0.12)})`,
         onClick: onShowEqualizer,
       },
       {
-        icon: <DownloadIcon sx={{ fontSize: 28 }} />,
+        icon: <Download size={28} />,
         label: 'Downloads',
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.emerald, 0.25)}, ${alpha(tokens.colors.accent.cyan, 0.12)})`,
         onClick: () => onNavigate('downloads'),
       },
       {
-        icon: <SettingsIcon sx={{ fontSize: 28 }} />,
+        icon: <Settings size={28} />,
         label: 'Settings',
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.pink, 0.25)}, ${alpha(tokens.colors.accent.violet, 0.12)})`,
         onClick: () => onNavigate('settings'),
       },
       {
-        icon: <LibraryIcon sx={{ fontSize: 28 }} />,
+        icon: <Library size={28} />,
         label: 'Library',
         gradient: `linear-gradient(135deg, ${alpha(tokens.colors.accent.blue, 0.25)}, ${alpha(tokens.colors.accent.violet, 0.12)})`,
         onClick: () => onNavigate('library'),
@@ -1435,37 +1292,35 @@ export const HomePage: React.FC<HomePageProps> = ({
   const vibeCards = useMemo(() => [
     {
       vibe: 'Workout' as VibeType,
-      icon: <FitnessCenterIcon sx={{ fontSize: 32 }} />,
+      icon: <Dumbbell size={32} />,
       gradient: VIBE_CONFIGS.Workout.color,
       description: VIBE_CONFIGS.Workout.description,
     },
     {
       vibe: 'Focus' as VibeType,
-      icon: <SelfImprovementIcon sx={{ fontSize: 32 }} />,
+      icon: <Brain size={32} />,
       gradient: VIBE_CONFIGS.Focus.color,
       description: VIBE_CONFIGS.Focus.description,
     },
     {
       vibe: 'Chill' as VibeType,
-      icon: <SpaIcon sx={{ fontSize: 32 }} />,
+      icon: <Sparkles size={32} />,
       gradient: VIBE_CONFIGS.Chill.color,
       description: VIBE_CONFIGS.Chill.description,
     },
     {
       vibe: 'Party' as VibeType,
-      icon: <CelebrationIcon sx={{ fontSize: 32 }} />,
+      icon: <PartyPopper size={32} />,
       gradient: VIBE_CONFIGS.Party.color,
       description: VIBE_CONFIGS.Party.description,
     },
     {
       vibe: 'Late Night' as VibeType,
-      icon: <NightsStayIcon sx={{ fontSize: 32 }} />,
+      icon: <Moon size={32} />,
       gradient: VIBE_CONFIGS['Late Night'].color,
       description: VIBE_CONFIGS['Late Night'].description,
     },
   ], []);
-
-  const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
 
   // Clean up body overrides on unmount
   useEffect(() => {
@@ -1557,32 +1412,28 @@ export const HomePage: React.FC<HomePageProps> = ({
           gap: `${tokens.spacing['3xl']}px`,
           pb: `${tokens.spacing['3xl']}px`,
           color: tokens.colors.textPrimary,
-          // Ambient Glow Background — driven by album art colors
+          // Lightweight ambient glow — static radial gradients (no stacked CSS blur filters)
           '&::before': {
             content: '""',
             position: 'absolute',
             top: -100,
             left: '10%',
-            width: '600px',
-            height: '600px',
-            background: 'radial-gradient(circle, var(--ambient-primary, rgba(120, 80, 200, 0.15)) 0%, transparent 70%)',
-            filter: 'blur(100px)',
+            width: '560px',
+            height: '560px',
+            background: 'radial-gradient(circle, var(--ambient-primary, rgba(120, 80, 200, 0.12)) 0%, transparent 65%)',
             pointerEvents: 'none',
             zIndex: 0,
-            transition: 'background 1.5s ease',
           },
           '&::after': {
             content: '""',
             position: 'absolute',
             top: 100,
             right: '5%',
-            width: '500px',
-            height: '500px',
-            background: 'radial-gradient(circle, var(--ambient-secondary, rgba(200, 80, 120, 0.10)) 0%, transparent 70%)',
-            filter: 'blur(100px)',
+            width: '480px',
+            height: '480px',
+            background: 'radial-gradient(circle, var(--ambient-secondary, rgba(200, 80, 120, 0.08)) 0%, transparent 65%)',
             pointerEvents: 'none',
             zIndex: 0,
-            transition: 'background 1.5s ease',
           }
         }}
       >
@@ -1599,9 +1450,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             mb: 1,
             zIndex: 1,
             borderRadius: { xs: `${tokens.radius.xl}px`, md: `${tokens.radius['2xl']}px` },
-            background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.92) 0%, rgba(10, 11, 15, 0.96) 100%)',
-            backdropFilter: 'blur(40px) saturate(150%)',
-            WebkitBackdropFilter: 'blur(40px) saturate(150%)',
+            background: 'linear-gradient(180deg, rgba(14, 16, 22, 0.94) 0%, rgba(10, 11, 15, 0.98) 100%)',
             borderTop: '1px solid rgba(255, 255, 255, 0.06)',
             borderLeft: '1px solid rgba(255, 255, 255, 0.03)',
             borderRight: '1px solid rgba(255, 255, 255, 0.03)',
@@ -1609,20 +1458,23 @@ export const HomePage: React.FC<HomePageProps> = ({
             boxShadow: '0 32px 64px -16px rgba(0, 0, 0, 0.7), 0 16px 32px -8px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04), inset 0 -1px 0 rgba(0, 0, 0, 0.2)',
           }}
         >
-          {/* Organic Background Blobs — driven by album art ambient colors */}
-          <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-            <div className="gsap-blob absolute w-72 h-72 rounded-full blur-[120px] top-[-20%] left-[10%]" style={{ background: 'var(--ambient-primary, rgba(79, 70, 229, 0.04))', transition: 'background 2s ease' }} />
-            <div className="gsap-blob absolute w-80 h-80 rounded-full blur-[140px] bottom-[-20%] right-[15%]" style={{ background: 'var(--ambient-secondary, rgba(147, 51, 234, 0.04))', transition: 'background 2s ease' }} />
-            <div className="gsap-blob absolute w-56 h-56 rounded-full blur-[100px] top-[30%] right-[40%]" style={{ background: 'var(--ambient-primary, rgba(236, 72, 153, 0.02))', opacity: 0.4, transition: 'background 2s ease' }} />
-          </div>
+          {/* Lightweight hero radial accent (replaces 3 giant blur-[100..140px] GSAP blobs) */}
+          <div
+            className="absolute inset-0 overflow-hidden pointer-events-none z-0"
+            style={{
+              background:
+                'radial-gradient(circle at 15% 0%, var(--ambient-primary, rgba(79, 70, 229, 0.08)) 0%, transparent 50%), radial-gradient(circle at 85% 100%, var(--ambient-secondary, rgba(147, 51, 234, 0.07)) 0%, transparent 50%)',
+            }}
+          />
 
           {/* Dynamic Parallax Background Artwork Overlay */}
-          {featuredTrack && (
+          {featuredTrack && api.coverUrl(featuredTrack.coverArtUrl, featuredTrack.videoId) && (
             <div className="absolute inset-0 z-0 opacity-15 select-none pointer-events-none">
               <img 
-                src={api.coverUrl(featuredTrack.coverArtUrl, featuredTrack.videoId) || ''}
+                src={api.coverUrl(featuredTrack.coverArtUrl, featuredTrack.videoId)!}
                 alt=""
-                className="w-full h-full object-cover filter blur-2xl"
+                decoding="async"
+                className="w-full h-full object-cover blur-2xl"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black via-black/80 to-transparent" />
             </div>
@@ -1680,7 +1532,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <Button
                     onClick={() => handlePlayTrack(featuredTrack)}
                     variant="contained"
-                    startIcon={isPlaying && currentTrack?.id === featuredTrack.id ? <PauseIcon /> : <PlayArrowIcon />}
+                    startIcon={isPlaying && currentTrack?.id === featuredTrack.id ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
                     sx={{
                       background: `linear-gradient(135deg, ${tokens.colors.primary}, ${tokens.colors.accent.pink})`,
                       color: '#fff',
@@ -1737,11 +1589,18 @@ export const HomePage: React.FC<HomePageProps> = ({
                 }}
                 onClick={() => handlePlayTrack(featuredTrack)}
               >
-                <img 
-                  src={api.coverUrl(featuredTrack.coverArtUrl, featuredTrack.videoId) || ''} 
-                  alt={featuredTrack.title}
-                  className="w-full h-full object-cover"
-                />
+                {api.coverUrl(featuredTrack.coverArtUrl, featuredTrack.videoId) ? (
+                  <img 
+                    src={api.coverUrl(featuredTrack.coverArtUrl, featuredTrack.videoId)!} 
+                    alt={featuredTrack.title}
+                    decoding="async"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-neutral-900">
+                    <Music size={56} color="rgba(255,255,255,0.3)" />
+                  </div>
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent z-10" />
                 <div className="absolute bottom-3 left-3 right-3 z-20 text-left">
                   <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.7)', fontWeight: 600, display: 'block', fontSize: 10 }}>
@@ -1757,7 +1616,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                 {/* Play Hover Overlay */}
                 <div className="featured-play-overlay absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 transition-opacity duration-300 z-30">
                   <div className="w-12 h-12 rounded-full bg-white/20 backdrop-blur-md border border-white/30 flex items-center justify-center text-white scale-90 hover:scale-100 transition-transform">
-                    {isPlaying && currentTrack?.id === featuredTrack.id ? <PauseIcon sx={{ fontSize: 24 }} /> : <PlayArrowIcon sx={{ fontSize: 24, ml: 0.25 }} />}
+                    {isPlaying && currentTrack?.id === featuredTrack.id ? <Pause size={24} fill="currentColor" /> : <Play size={24} fill="currentColor" style={{ marginLeft: 2 }} />}
                   </div>
                 </div>
               </Box>
@@ -1770,9 +1629,9 @@ export const HomePage: React.FC<HomePageProps> = ({
           {/* Main Filter Tabs */}
           <Box sx={{ display: 'flex', gap: 1.5 }}>
             {[
-              { id: 'all', label: 'All', icon: <ExploreIcon sx={{ fontSize: 16 }} /> },
-              { id: 'music', label: 'Music', icon: <MusicNoteIcon sx={{ fontSize: 16 }} /> },
-              { id: 'vibes', label: 'Vibes', icon: <EqualizerIcon sx={{ fontSize: 16 }} /> },
+              { id: 'all', label: 'All', icon: <Compass size={16} /> },
+              { id: 'music', label: 'Music', icon: <Music size={16} /> },
+              { id: 'vibes', label: 'Vibes', icon: <SlidersHorizontal size={16} /> },
             ].map((tab) => (
               <Box
                 key={tab.id}
@@ -1883,8 +1742,6 @@ export const HomePage: React.FC<HomePageProps> = ({
                   item={item}
                   idx={idx}
                   handlePlayQuickItem={handlePlayQuickItem}
-                  hoveredId={hoveredItemId}
-                  setHoveredId={setHoveredItemId}
                 />
               ))}
             </Box>
@@ -1898,7 +1755,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <motion.div className="gsap-section" variants={fadeUpVariants}>
             <SectionHeader
               title="Recently Played"
-              icon={<AccessTimeIcon sx={{ fontSize: 20, color: 'var(--text-tertiary)' }} />}
+              icon={<Clock size={20} color="var(--text-tertiary)" />}
               onSeeAll={() => onNavigate('history')}
             />
             <TrackScrollRow
@@ -1918,7 +1775,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <SectionHeader
               title="Recommended Tracks"
               subtitle="Suggested songs based on your listening style"
-              icon={<PlayCircleIcon sx={{ fontSize: 20, color: 'var(--primary)' }} />}
+              icon={<PlayCircle size={20} color="var(--primary)" />}
             />
             <TrackScrollRow
               tracks={smartRecommendedTracks}
@@ -1936,7 +1793,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <motion.div className="gsap-section" variants={fadeUpVariants}>
             <SectionHeader
               title="Favorites"
-              icon={<FavoriteIcon sx={{ fontSize: 20, color: 'var(--primary)' }} />}
+              icon={<Heart size={20} color="var(--primary)" />}
               onSeeAll={() => onNavigate('favorites')}
             />
             <TrackScrollRow
@@ -1956,7 +1813,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <SectionHeader
               title="On Repeat"
               subtitle="Your absolute favorites right now"
-              icon={<PlayCircleIcon sx={{ fontSize: 20, color: 'var(--primary)' }} />}
+              icon={<PlayCircle size={20} color="var(--primary)" />}
             />
             <TrackScrollRow
               tracks={onRepeatTracks}
@@ -1973,7 +1830,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <SectionHeader
               title="Heavy Rotation"
               subtitle="Tracks you've spent the most time with"
-              icon={<QueueMusicIcon sx={{ fontSize: 20, color: 'var(--primary)' }} />}
+              icon={<ListMusic size={20} color="var(--primary)" />}
             />
             <TrackScrollRow
               tracks={heavyRotationTracks}
@@ -1990,7 +1847,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <SectionHeader
               title="Forgotten Gems"
               subtitle="Favorites you haven't played in a while"
-              icon={<ExploreIcon sx={{ fontSize: 20, color: 'var(--primary)' }} />}
+              icon={<Compass size={20} color="var(--primary)" />}
             />
             <TrackScrollRow
               tracks={forgottenGemsTracks}
@@ -2009,7 +1866,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <SectionHeader
               title="Curate a Vibe Mix"
               subtitle="Choose a mood to generate a custom-sequenced playlist from your library"
-              icon={<ExploreIcon sx={{ fontSize: 20, color: 'var(--primary)' }} />}
+              icon={<Compass size={20} color="var(--primary)" />}
             />
             <Box
               sx={{
@@ -2164,7 +2021,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         zIndex: 3,
                       }}
                     >
-                      <PlayArrowIcon sx={{ fontSize: 24, ml: 0.25 }} />
+                      <Play size={24} fill="#000" style={{ marginLeft: 2 }} />
                     </Box>
                   </Box>
                 </motion.div>
@@ -2183,13 +2040,13 @@ export const HomePage: React.FC<HomePageProps> = ({
               subtitle={section.subtitle}
               icon={
                 section.type === 'continue' ? (
-                  <PlayCircleIcon sx={{ fontSize: 20, color: tokens.colors.primary }} />
+                  <PlayCircle size={20} color={tokens.colors.primary} />
                 ) : section.type === 'because' ? (
-                  <ExploreIcon sx={{ fontSize: 20, color: tokens.colors.accent.violet }} />
+                  <Compass size={20} color={tokens.colors.accent.violet} />
                 ) : section.type === 'hidden_gems' ? (
-                  <ExploreIcon sx={{ fontSize: 20, color: tokens.colors.accent.cyan }} />
+                  <Compass size={20} color={tokens.colors.accent.cyan} />
                 ) : (
-                  <ExploreIcon sx={{ fontSize: 20, color: tokens.colors.primary }} />
+                  <Compass size={20} color={tokens.colors.primary} />
                 )
               }
             />
@@ -2309,7 +2166,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <motion.div className="gsap-section" variants={fadeUpVariants}>
             <SectionHeader
               title="Explore Genres"
-              icon={<ExploreIcon sx={{ fontSize: 20, color: tokens.colors.textTertiary }} />}
+              icon={<Compass size={20} color={tokens.colors.textTertiary} />}
             />
             <Box
               sx={{
@@ -2390,7 +2247,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         zIndex: 0,
                       }}
                     >
-                      <MusicNoteIcon sx={{ fontSize: 90 }} />
+                      <Music size={90} />
                     </Box>
 
                     {/* Play Button Overlay on Hover */}
@@ -2415,7 +2272,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         zIndex: 3,
                       }}
                     >
-                      <PlayArrowIcon sx={{ fontSize: 20, color: '#000', ml: 0.25 }} />
+                      <Play size={20} color="#000" fill="#000" style={{ marginLeft: 2 }} />
                     </Box>
 
                     <Typography
@@ -2445,7 +2302,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           <SectionHeader
             title="Listening Insights"
             subtitle="Your account statistics and activity summary"
-            icon={<EqualizerIcon sx={{ fontSize: 20, color: tokens.colors.primary }} />}
+            icon={<SlidersHorizontal size={20} color={tokens.colors.primary} />}
           />
           <Box
             sx={{
@@ -2505,7 +2362,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     transition: 'transform 0.4s cubic-bezier(0.22, 0.61, 0.36, 1)',
                   }}
                 >
-                  {React.cloneElement(stat.icon, { sx: { fontSize: 24 } })}
+                  {stat.icon}
                 </Box>
                 {/* Text Content */}
                 <Box
@@ -2593,7 +2450,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   }
                 }}
               >
-                <MusicNoteIcon sx={{ fontSize: 44, color: tokens.colors.primary }} />
+                <Music size={44} color={tokens.colors.primary} />
               </Box>
               
               <Typography variant="h5" sx={{ fontWeight: 800, mb: 1, fontFamily: tokens.fontFamily, color: '#fff', letterSpacing: '-0.02em' }}>
@@ -2648,7 +2505,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               
               <Button
                 variant="contained"
-                startIcon={<SearchIcon />}
+                startIcon={<Search size={18} />}
                 onClick={onSearchFocus}
                 sx={{
                   bgcolor: '#fff',

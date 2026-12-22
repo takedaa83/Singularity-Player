@@ -52,7 +52,8 @@ router.get('/trending', (req: Request, res: Response) => {
 // GET /api/search/similar-artists?name=...&limit=3
 router.get('/similar-artists', async (req: Request, res: Response) => {
   const name = req.query.name as string;
-  const limit = parseInt((req.query.limit as string) || '3', 10);
+  const parsedLimit = parseInt((req.query.limit as string) || '3', 10);
+  const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 20) : 3;
 
   if (!name) {
     res.json({ artists: [], debug: { source: 'none', reason: 'empty_query' } });
@@ -61,10 +62,10 @@ router.get('/similar-artists', async (req: Request, res: Response) => {
 
   console.log(`[Similar Artists] Querying similar artists for "${name}" (limit: ${limit})`);
 
-  // 1. Try Last.fm API with 5s timeout
+  // 1. Try Last.fm API with 5s timeout (strictly from env — no hardcoded key)
   try {
-    const lastfmKey = process.env.LASTFM_API_KEY || 'b25b959554ed76058ac220b7b2e0a026';
-    console.log(`[Similar Artists] Last.fm API Key present: ${Boolean(process.env.LASTFM_API_KEY)} (using ${lastfmKey ? 'active' : 'none'})`);
+    const lastfmKey = process.env.LASTFM_API_KEY || '';
+    console.log(`[Similar Artists] Last.fm API Key present: ${Boolean(lastfmKey)}`);
 
     if (lastfmKey) {
       const url = `https://ws.audioscrobbler.com/2.0/?method=artist.getsimilar&artist=${encodeURIComponent(name)}&api_key=${lastfmKey}&format=json&autocorrect=1&limit=${limit}`;

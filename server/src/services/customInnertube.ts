@@ -1,6 +1,8 @@
 import { YouTubeTrack } from './youtubeService';
 import { getSignatureTimestamp, deobfuscateSignature, transformNParamInUrl } from './cipherDeobfuscator';
-import crypto from 'crypto';
+import { getCookieHeader, getCookieMap, getSapisidHash } from './youtubeAuth';
+import { fetchWithTimeout } from '../utils/http';
+import { sortAudioFormatsByQuality, formatAudioSummary } from '../utils/audioFormat';
 
 export interface InnerTubeClient {
   clientName: string;
@@ -18,53 +20,61 @@ export interface InnerTubeClient {
   loginSupported?: boolean;
 }
 
-import { getCookieHeader, getCookieMap, getSapisidHash } from './youtubeAuth';
-
 let cachedVisitorData: string | null = null;
 let lastVisitorDataFetch = 0;
+let visitorDataPromise: Promise<string | null> | null = null;
 const VISITOR_DATA_TTL = 30 * 60 * 1000; // 30 minutes
 
 async function getVisitorData(): Promise<string | null> {
   if (cachedVisitorData && (Date.now() - lastVisitorDataFetch < VISITOR_DATA_TTL)) {
     return cachedVisitorData;
   }
-  
-  try {
-    const res = await fetch('https://music.youtube.com/sw.js_data');
-    if (!res.ok) return null;
-    const text = await res.text();
-    const jsonStr = text.substring(5); // Skip )]}'\n
-    const data = JSON.parse(jsonStr);
-    
-    const findVisitorId = (val: any): string | null => {
-      if (typeof val === 'string' && /^Cg[t|s]/.test(val)) {
-        return val;
-      }
-      if (Array.isArray(val)) {
-        for (const item of val) {
-          const res = findVisitorId(item);
-          if (res) return res;
-        }
-      } else if (typeof val === 'object' && val !== null) {
-        for (const key of Object.keys(val)) {
-          const res = findVisitorId(val[key]);
-          if (res) return res;
-        }
-      }
-      return null;
-    };
-
-    const visitorId = findVisitorId(data);
-    if (visitorId) {
-      cachedVisitorData = visitorId;
-      lastVisitorDataFetch = Date.now();
-      console.log(`[customInnertube] Dynamically resolved visitorData: ${visitorId}`);
-      return visitorId;
-    }
-  } catch (err: any) {
-    console.warn(`[customInnertube] Failed to fetch visitorData:`, err.message);
+  if (visitorDataPromise) {
+    return visitorDataPromise;
   }
-  return null;
+
+  visitorDataPromise = (async () => {
+    try {
+      const res = await fetchWithTimeout('https://music.youtube.com/sw.js_data', {}, 5000);
+      if (!res.ok) return null;
+      const text = await res.text();
+      const jsonStr = text.substring(5); // Skip )]}'\n
+      const data = JSON.parse(jsonStr);
+
+      const findVisitorId = (val: any): string | null => {
+        if (typeof val === 'string' && /^Cg[t|s]/.test(val)) {
+          return val;
+        }
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            const res = findVisitorId(item);
+            if (res) return res;
+          }
+        } else if (typeof val === 'object' && val !== null) {
+          for (const key of Object.keys(val)) {
+            const res = findVisitorId(val[key]);
+            if (res) return res;
+          }
+        }
+        return null;
+      };
+
+      const visitorId = findVisitorId(data);
+      if (visitorId) {
+        cachedVisitorData = visitorId;
+        lastVisitorDataFetch = Date.now();
+        console.log(`[customInnertube] Dynamically resolved visitorData: ${visitorId}`);
+        return visitorId;
+      }
+    } catch (err: any) {
+      console.warn(`[customInnertube] Failed to fetch visitorData:`, err.message);
+    }
+    return null;
+  })().finally(() => {
+    visitorDataPromise = null;
+  });
+
+  return visitorDataPromise;
 }
 
 const clients: Record<string, InnerTubeClient> = {
@@ -474,7 +484,7 @@ function getClientKeysOrdered(clientKeyOverride?: string): string[] {
 
   const allKeys = Object.keys(clients);
   // Direct clients return raw stream URLs without signature cipher deobfuscation
-  const directClients = ["IOS", "ANDROID", "VISIONOS", "IPADOS", "ANDROID_VR", "ANDROID_MUSIC"];
+  const directClients = ["IOS", "ANDROID", "VISIONOS", "IPADOS", "ANDROID_VR"];
   const otherClients = allKeys.filter(k => !directClients.includes(k));
 
   const ordered: string[] = [];
@@ -492,23 +502,31 @@ function getClientKeysOrdered(clientKeyOverride?: string): string[] {
   return ordered;
 }
 
-export async function customPlayer(videoId: string, clientKey?: string): Promise<{ basicInfo: any; audioFormats: any[]; rawData?: any }> {
+export async function customPlayer(
+  videoId: string,
+  clientKey?: string,
+  quality: 'high' | 'medium' | 'low' = 'high'
+): Promise<{ basicInfo: any; audioFormats: any[]; rawData?: any }> {
   const clientKeysToTry = getClientKeysOrdered(clientKey);
-
-  let sts: number | null = null;
-  try {
-    sts = await getSignatureTimestamp();
-  } catch (err: any) {
-    console.warn(`[customInnertube] Failed to get signatureTimestamp:`, err.message);
-  }
+  let sts: number | null | undefined = undefined;
 
   let lastError: any = null;
   for (const key of clientKeysToTry) {
     try {
       console.log(`[customInnertube] Trying client ${key} for video ${videoId}...`);
-      
+
+      const needsSts = key.startsWith("WEB") || key.startsWith("TVHTML5");
+      if (needsSts && sts === undefined) {
+        try {
+          sts = await getSignatureTimestamp();
+        } catch (err: any) {
+          sts = null;
+          console.warn(`[customInnertube] Failed to get signatureTimestamp:`, err.message);
+        }
+      }
+
       const payload: any = { videoId };
-      if (sts && (key.startsWith("WEB") || key.startsWith("TVHTML5") || key.startsWith("VISIONOS"))) {
+      if (needsSts && sts) {
         payload.playbackContext = {
           contentPlaybackContext: {
             signatureTimestamp: sts
@@ -542,11 +560,21 @@ export async function customPlayer(videoId: string, clientKey?: string): Promise
         throw new Error("No audio formats found in streamingData");
       }
 
-      let audioFormats = [...rawAudioFormats].sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0));
+      const audioFormats = sortAudioFormatsByQuality<any>(rawAudioFormats);
 
-      // Decipher and n-transform formats
+      // Prioritize the requested quality tier first (highest perceptual score for 'high')
+      let targetIdx = 0;
+      if (quality === 'low') targetIdx = audioFormats.length - 1;
+      else if (quality === 'medium') targetIdx = Math.floor(audioFormats.length / 2);
+
+      const candidateOrder = [
+        audioFormats[targetIdx],
+        ...audioFormats.filter((_, idx) => idx !== targetIdx),
+      ].filter(Boolean);
+
+      // Decipher and n-transform only the top candidate first instead of every format
       let bestFormat: any = null;
-      for (const format of audioFormats) {
+      for (const format of candidateOrder) {
         let url = format.url;
         const cipherText = format.signatureCipher || format.cipher;
         if (!url && cipherText) {
@@ -556,20 +584,19 @@ export async function customPlayer(videoId: string, clientKey?: string): Promise
             console.warn(`[customInnertube] Signature deobfuscation failed for format itag ${format.itag} with client ${key}:`, err.message);
           }
         }
-        
-        if (url) {
-          if (key.startsWith("WEB") || key.startsWith("TVHTML5") || key.startsWith("VISIONOS")) {
-            try {
-              url = await transformNParamInUrl(url);
-            } catch (err: any) {
-              console.warn(`[customInnertube] N-transform failed for format itag ${format.itag} with client ${key}:`, err.message);
-            }
+
+        if (url && needsSts) {
+          try {
+            url = await transformNParamInUrl(url);
+          } catch (err: any) {
+            console.warn(`[customInnertube] N-transform failed for format itag ${format.itag} with client ${key}:`, err.message);
           }
-          format.url = url;
         }
-        
-        if (url && (!bestFormat || (format.bitrate || 0) > (bestFormat.bitrate || 0))) {
+
+        if (url) {
+          format.url = url;
           bestFormat = format;
+          break;
         }
       }
 
@@ -577,17 +604,17 @@ export async function customPlayer(videoId: string, clientKey?: string): Promise
         throw new Error("No formats with valid URLs resolved");
       }
 
-      console.log(`[customInnertube] Validating resolved stream URL for client ${key}...`);
+      console.log(`[customInnertube] Validating resolved stream URL (${formatAudioSummary(bestFormat)}) for client ${key}...`);
       const isValid = await validateUrl(bestFormat.url, clients[key]?.userAgent);
       if (!isValid) {
-        console.warn(`[customInnertube] Probe validation rejected stream URL for client ${key}`);
+        throw new Error(`Probe validation rejected stream URL for client ${key}`);
       }
 
-      console.log(`[customInnertube] Successfully resolved video ${videoId} with client ${key}`);
+      console.log(`[customInnertube] Successfully resolved video ${videoId} (${formatAudioSummary(bestFormat)}) with client ${key}`);
       lastSuccessfulClientKey = key;
       return {
         basicInfo,
-        audioFormats,
+        audioFormats: [bestFormat, ...audioFormats.filter((f) => f !== bestFormat && Boolean(f.url))],
         rawData: data
       };
     } catch (err: any) {
@@ -754,7 +781,7 @@ export async function customGetTranscript(videoId: string): Promise<any> {
       return null;
     }
 
-    const captionTracks = playData.rawData?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    const captionTracks = playData?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
     if (!captionTracks || captionTracks.length === 0) {
       console.warn(`[customInnertube] No caption tracks found in player response of ${videoId}`);
       return null;
@@ -764,7 +791,7 @@ export async function customGetTranscript(videoId: string): Promise<any> {
     const track = captionTracks.find((t: any) => t.languageCode === 'en') || captionTracks[0];
     const timedTextUrl = `${track.baseUrl}&fmt=json3`;
     
-    const timedTextRes = await fetch(timedTextUrl);
+    const timedTextRes = await fetchWithTimeout(timedTextUrl, {}, 5000);
     if (!timedTextRes.ok) return null;
     
     const timedTextJson = await timedTextRes.json() as any;
@@ -796,33 +823,24 @@ export async function customGetTranscript(videoId: string): Promise<any> {
 
 async function validateUrl(url: string, userAgent?: string): Promise<boolean> {
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: "GET",
       headers: {
         "Range": "bytes=0-1",
         "User-Agent": userAgent || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-      },
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
-    
+      }
+    }, 2000);
+    res.body?.cancel().catch(() => {});
+
     if (res.status === 200 || res.status === 206 || res.status === 302) {
       const contentType = res.headers.get("content-type") || "";
-      if (contentType.includes("text/html")) {
+      if (contentType.includes("text/html") || contentType.includes("application/json")) {
         return false;
       }
       return true;
     }
-    if (res.status !== 403 && res.status !== 429 && url.includes("googlevideo.com")) {
-      return true;
-    }
     return false;
-  } catch (err) {
-    if (url.includes("googlevideo.com") && (url.includes("sig=") || url.includes("signature="))) {
-      return true;
-    }
+  } catch {
     return false;
   }
 }

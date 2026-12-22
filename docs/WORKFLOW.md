@@ -1,4 +1,4 @@
-# 🌌 Singularity Player 2.0 — Complete System & Deployment Workflow
+# Singularity Player 3.0.0 — Complete System & Deployment Workflow
 
 > **Authoritative Technical Guide & Architecture Workflow**  
 > *Targeted for Private Development, Self-Hosting, and Continuous Delivery.*
@@ -18,7 +18,7 @@
 
 ## 1. High-Level Architecture Overview
 
-Singularity Player 2.0 operates on a **Unified Dual-Runtime Architecture**:
+Singularity Player 3.0.0 operates on a **Unified Dual-Runtime Architecture**:
 
 ```
                                   ┌──────────────────────────────────────────────┐
@@ -50,8 +50,8 @@ Singularity Player 2.0 operates on a **Unified Dual-Runtime Architecture**:
 ## 2. Desktop Application Workflow
 
 ### Phase 1: Startup & Splash Cinematics
-1. When the user launches **`Singularity Player Setup.exe`** or **`Singularity Player 2.0.0.exe` (Portable)**, Electron immediately opens a frameless, transparent `660 × 480` splash window (`electron/splash.html`).
-2. The splash card plays a **4.6-second** cinematic introduction sequence:
+1. When the user launches **`Singularity Player Setup 3.0.0.exe`** or **`Singularity Player 3.0.0.exe` (Portable)**, Electron immediately opens a frameless, transparent `660 × 480` splash window (`electron/splash.html`).
+2. The splash card plays a **2.2-second** studio boot sequence:
    * 40+ drifting particle field and multi-spectral ambient halos (`#8b5cf6`, `#fa2d55`, `#06b6d4`).
    * SVG vector lightning bolt draws its outline and reveals its gradient fill with an expanding glow ring.
    * Staggered **`S-I-N-G-U-L-A-R-I-T-Y`** typography and live boot phase status indicators.
@@ -129,8 +129,8 @@ When you want to release a new version of the Desktop App, you **no longer need 
 Whenever a version tag starting with `v` is pushed:
 
 ```bash
-git tag v2.0.1
-git push origin v2.0.1
+git tag v3.0.0
+git push origin v3.0.0
 ```
 
 ### GitHub Cloud Execution Steps:

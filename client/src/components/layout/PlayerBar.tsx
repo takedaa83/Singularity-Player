@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import { 
   Play, 
   Pause, 
@@ -17,20 +17,22 @@ import {
   Sparkles,
   Heart,
   PictureInPicture,
-  Compass,
-  Moon,
-  Clock
+  Moon
 } from 'lucide-react';
 import { usePlayerStore } from '../../stores/playerStore';
+import { useSignalStore } from '../../stores/signalStore';
 import { togglePictureInPictureMiniPlayer } from '../../utils/miniPlayerPiP';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { usePlaybackTime } from '../../hooks/usePlaybackTime';
 import { formatTimeDisplay } from '../../utils/formatDuration';
 import { getSourceShortLabel } from '../../utils/sourceLabels';
-import { MobileFullscreenPlayer } from '../player/MobileFullscreenPlayer';
 import { api } from '../../utils/api';
+
+const MobileFullscreenPlayer = lazy(() =>
+  import('../player/MobileFullscreenPlayer').then((m) => ({ default: m.MobileFullscreenPlayer }))
+);
 
 interface PlayerBarProps {
   seek: (time: number) => void;
@@ -43,32 +45,32 @@ interface PlayerBarProps {
 }
 
 
-// Sub-component for the top progress bar on desktop
+// Sub-component for the top progress bar on desktop (GPU-composited scaleX)
 const DesktopTopProgressBar: React.FC = () => {
   const { currentTime, duration } = usePlaybackTime();
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const progressRatio = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
 
   return (
-    <div className="absolute top-0 left-0 right-0 h-0.5 bg-neutral-800">
+    <div className="absolute top-0 left-0 right-0 h-0.5 bg-neutral-800 overflow-hidden">
       <div
-        className="h-full bg-white transition-all duration-150 ease-linear"
-        style={{ width: `${progressPercent}%` }}
+        className="h-full w-full bg-white origin-left will-change-transform"
+        style={{ transform: `scaleX(${progressRatio})` }}
       />
     </div>
   );
 };
 
-// Sub-component for the mobile floating mini-player progress bar
+// Sub-component for the mobile floating mini-player progress bar (GPU-composited scaleX)
 const MobileMiniProgressBar: React.FC = () => {
   const { currentTime, duration } = usePlaybackTime();
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const progressRatio = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
 
   return (
-    <div className="absolute bottom-0 left-0 right-0 h-0.75 bg-white/10">
+    <div className="absolute bottom-0 left-0 right-0 h-0.75 bg-white/10 overflow-hidden">
       <div 
-        className="h-full transition-all duration-150 ease-linear"
+        className="h-full w-full origin-left will-change-transform"
         style={{ 
-          width: `${progressPercent}%`,
+          transform: `scaleX(${progressRatio})`,
           backgroundColor: 'var(--primary)',
         }}
       />
@@ -85,9 +87,21 @@ interface DesktopProgressSliderProps {
 const DesktopProgressSlider: React.FC<DesktopProgressSliderProps> = ({ seek, disabled }) => {
   const { currentTime, duration } = usePlaybackTime();
   const isPlaying = usePlayerStore((s) => s.isPlaying);
+  const abLoopStart = usePlayerStore((s) => s.abLoopStart);
+  const abLoopEnd = usePlayerStore((s) => s.abLoopEnd);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverX, setHoverX] = useState<number>(0);
+  const hoverRafRef = useRef<number | null>(null);
+  const pendingHoverRef = useRef<{ clientX: number; rect: DOMRect } | null>(null);
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const loopStartPct = abLoopStart != null && duration > 0 ? Math.max(0, Math.min(100, (abLoopStart / duration) * 100)) : null;
+  const loopEndPct = abLoopEnd != null && duration > 0 ? Math.max(0, Math.min(100, (abLoopEnd / duration) * 100)) : null;
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) cancelAnimationFrame(hoverRafRef.current);
+    };
+  }, []);
 
   const handleProgressBarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseFloat(e.target.value);
@@ -97,12 +111,23 @@ const DesktopProgressSlider: React.FC<DesktopProgressSliderProps> = ({ seek, dis
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (disabled || !duration) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    setHoverTime(ratio * duration);
-    setHoverX(e.clientX - rect.left);
+    pendingHoverRef.current = { clientX: e.clientX, rect };
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const pending = pendingHoverRef.current;
+      if (!pending || !duration) return;
+      const ratio = Math.max(0, Math.min(1, (pending.clientX - pending.rect.left) / pending.rect.width));
+      setHoverTime(ratio * duration);
+      setHoverX(pending.clientX - pending.rect.left);
+    });
   };
 
   const handleMouseLeave = () => {
+    if (hoverRafRef.current !== null) {
+      cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = null;
+    }
     setHoverTime(null);
   };
 
@@ -132,26 +157,36 @@ const DesktopProgressSlider: React.FC<DesktopProgressSliderProps> = ({ seek, dis
         onMouseLeave={handleMouseLeave}
         className="flex-1 relative group flex items-center h-4 cursor-pointer"
       >
-        {/* Floating Hover Time Tooltip */}
+        {/* Floating Hover Time Tooltip (GPU-composited translateX) */}
         {hoverTime !== null && (
           <div
-            className="absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-neutral-900 border border-neutral-700 text-[10px] font-mono text-white pointer-events-none shadow-lg z-30 transition-opacity"
-            style={{ left: `${hoverX}px` }}
+            className="absolute left-0 -top-7 px-2 py-0.5 rounded bg-neutral-900 border border-neutral-700 text-[10px] font-mono text-white pointer-events-none shadow-lg z-30 transition-opacity will-change-transform"
+            style={{ transform: `translateX(${hoverX}px) translateX(-50%)` }}
           >
             {formatTimeDisplay(hoverTime)}
           </div>
         )}
 
+        {loopStartPct !== null && loopEndPct !== null && loopEndPct > loopStartPct && (
+          <div
+            aria-hidden="true"
+            className="absolute h-2 rounded-full bg-sky-400/35 border border-sky-400/70 pointer-events-none z-0"
+            style={{ left: `${loopStartPct}%`, width: `${loopEndPct - loopStartPct}%` }}
+          />
+        )}
         <input
           type="range"
           min="0"
           max={duration || 100}
+          step="0.1"
           value={currentTime}
           onChange={handleProgressBarChange}
           disabled={disabled}
-          className="w-full h-1 rounded-full cursor-pointer group-hover:h-2 transition-all duration-75 appearance-none focus:outline-none relative z-10"
+          aria-label="Seek playback position"
+          aria-valuetext={`${formatTimeDisplay(currentTime)} of ${formatTimeDisplay(duration)}`}
+          className="w-full h-1 rounded-full cursor-pointer transition-opacity duration-75 appearance-none focus:outline-none relative z-10"
           style={{
-            background: `linear-gradient(to right, var(--primary, #f59e0b) 0%, var(--primary, #f59e0b) ${progressPercent}%, rgba(255,255,255,0.15) ${progressPercent}%, rgba(255,255,255,0.15) 100%)`
+            background: `linear-gradient(to right, var(--primary) 0%, var(--primary) ${progressPercent}%, rgba(148,163,184,0.22) ${progressPercent}%, rgba(148,163,184,0.22) 100%)`
           }}
         />
       </div>
@@ -207,13 +242,45 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   }, [sleepTimerEndTimestamp]);
 
   const [showSettingsPopover, setShowSettingsPopover] = useState(false);
+  const [showSignalPopover, setShowSignalPopover] = useState(false);
   const [isMobilePlayerOpen, setIsMobilePlayerOpen] = useState(false);
   const sidebarCollapsed = useSettingsStore((s) => s.sidebarCollapsed);
+  const abLoopStart = usePlayerStore((s) => s.abLoopStart);
+  const abLoopEnd = usePlayerStore((s) => s.abLoopEnd);
+  const setAbLoopStart = usePlayerStore((s) => s.setAbLoopStart);
+  const setAbLoopEnd = usePlayerStore((s) => s.setAbLoopEnd);
+  const clearAbLoop = usePlayerStore((s) => s.clearAbLoop);
+  const signalInfo = useSignalStore();
+
+  const handleAbLoopClick = () => {
+    if (!currentTrack) return;
+    const nowSec = (document.querySelector('audio') as HTMLAudioElement | null)?.currentTime ?? 0;
+    const cur = usePlayerStore.getState().abLoopStart == null && usePlayerStore.getState().abLoopEnd == null
+      ? null
+      : usePlayerStore.getState().abLoopStart;
+    if (cur === null) {
+      setAbLoopStart(nowSec);
+    } else if (abLoopEnd === null) {
+      if (nowSec > cur + 0.5) {
+        setAbLoopEnd(nowSec);
+      } else {
+        clearAbLoop();
+      }
+    } else {
+      clearAbLoop();
+    }
+  };
   
   const [particles, setParticles] = useState<{ id: number; x: number; y: number }[]>([]);
+  const heartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { toggleFavorite } = useLibraryDB();
-  const favorites = usePlayerStore((s) => s.favorites || []);
-  const isFavorite = currentTrack ? favorites.includes(currentTrack.id) : false;
+  const isFavorite = usePlayerStore((s) => (s.currentTrack ? Boolean(s.favorites?.includes(s.currentTrack.id)) : false));
+
+  useEffect(() => {
+    return () => {
+      if (heartTimerRef.current !== null) clearTimeout(heartTimerRef.current);
+    };
+  }, []);
 
   const handleFavoriteClick = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -221,14 +288,17 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     try {
       const nextState = await toggleFavorite(currentTrack.id);
       if (nextState) {
-        // Trigger Heart particles burst
-        const newParticles = Array.from({ length: 6 }).map((_, i) => ({
+        const newParticles = Array.from({ length: 6 }).map(() => ({
           id: Math.random(),
           x: (Math.random() - 0.5) * 44,
           y: -10 - Math.random() * 35,
         }));
         setParticles(newParticles);
-        setTimeout(() => setParticles([]), 1000);
+        if (heartTimerRef.current !== null) clearTimeout(heartTimerRef.current);
+        heartTimerRef.current = setTimeout(() => {
+          heartTimerRef.current = null;
+          setParticles([]);
+        }, 1000);
       }
     } catch (err) {
       console.error('Failed to toggle favorite:', err);
@@ -257,7 +327,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   const reverbPreset = usePlayerStore((s) => s.reverbPreset);
   const streamingQuality = usePlayerStore((s) => s.streamingQuality);
 
-  const getFidelityDetails = () => {
+  const fidelityDetails = useMemo(() => {
     if (!currentTrack) return null;
     if (currentTrack.source === 'local') {
       const mime = (currentTrack.mimeType || '').toLowerCase();
@@ -289,9 +359,18 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     }
 
     if (currentTrack.source === 'youtube') {
-      const qual = streamingQuality === 'high' ? '160 kbps HQ' : streamingQuality === 'medium' ? '128 kbps' : '64 kbps';
+      if (signalInfo.codec) {
+        const srLabel = signalInfo.sampleRate ? ` · ${Math.round(signalInfo.sampleRate / 1000)}kHz` : '';
+        const brLabel = signalInfo.bitrateKbps ? `${signalInfo.bitrateKbps}k` : streamingQuality === 'high' ? 'HQ' : streamingQuality;
+        return {
+          format: signalInfo.codec,
+          spec: `${brLabel}${srLabel}`,
+          isLossless: signalInfo.codec === 'FLAC' || signalInfo.codec === 'WAV',
+        };
+      }
+      const qual = streamingQuality === 'high' ? 'HQ' : streamingQuality === 'medium' ? 'Med' : 'Low';
       return {
-        format: 'Opus',
+        format: 'Stream',
         spec: qual,
         isLossless: false,
       };
@@ -302,14 +381,16 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
       spec: currentTrack.bitrate ? `${currentTrack.bitrate} kbps` : 'HQ',
       isLossless: false,
     };
-  };
+  }, [currentTrack, streamingQuality, signalInfo.codec, signalInfo.bitrateKbps, signalInfo.sampleRate]);
+
+  const getFidelityDetails = () => fidelityDetails;
 
 
   return (
     <>
       {/* Desktop Player Bar */}
       <footer 
-        className="hidden sm:block glass-panel-strong shrink-0 z-30 text-white fixed bottom-4 right-4 rounded-2xl transition-all duration-300 overflow-hidden"
+        className="hidden sm:block glass-panel-strong shrink-0 z-30 text-[var(--text-primary)] fixed bottom-4 right-4 rounded-2xl overflow-visible"
         style={{
           left: sidebarCollapsed ? '88px' : '256px',
         }}
@@ -375,14 +456,42 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                     return (
                       <div className="hidden sm:flex items-center gap-1.5 mt-1 flex-wrap">
                         {fidelity && (
-                          <div className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border backdrop-blur-sm transition-all ${
-                            fidelity.isLossless
-                              ? 'bg-amber-500/10 text-amber-300 border-amber-500/30 font-semibold'
-                              : 'bg-neutral-800/80 text-neutral-300 border-neutral-700/60'
-                          }`}>
-                            <span>{fidelity.format}</span>
-                            <span className="text-neutral-500">•</span>
-                            <span className="text-neutral-400">{fidelity.spec}</span>
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={() => setShowSignalPopover((v) => !v)}
+                              title="Click to inspect live audio signal path"
+                              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono border backdrop-blur-sm transition-all cursor-pointer ${
+                                fidelity.isLossless
+                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 font-semibold'
+                                  : 'bg-[var(--bg-tertiary)] text-[var(--text-secondary)] border-[var(--border-primary)] hover:border-[var(--primary)]/50'
+                              }`}
+                            >
+                              <span>{fidelity.format}</span>
+                              <span className="opacity-50">•</span>
+                              <span>{fidelity.spec}</span>
+                              {signalInfo.cacheStatus === 'HIT' && (
+                                <span className="text-emerald-400 ml-0.5">●</span>
+                              )}
+                            </button>
+                            {showSignalPopover && (
+                              <div
+                                onMouseLeave={() => setShowSignalPopover(false)}
+                                className="absolute bottom-full left-0 mb-2 w-60 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-primary)] shadow-2xl p-3 text-[10px] font-mono text-[var(--text-secondary)] z-50 space-y-1.5"
+                              >
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-primary)] pb-1 border-b border-[var(--border-primary)]">
+                                  Live Signal Path
+                                </div>
+                                <div className="flex justify-between"><span>Source</span><span className="text-[var(--text-primary)] capitalize">{currentTrack.source}</span></div>
+                                <div className="flex justify-between"><span>Codec</span><span className="text-[var(--text-primary)]">{signalInfo.codec || fidelity.format}</span></div>
+                                <div className="flex justify-between"><span>Bitrate</span><span className="text-[var(--text-primary)]">{signalInfo.bitrateKbps ? `${signalInfo.bitrateKbps} kbps` : 'Auto'}</span></div>
+                                <div className="flex justify-between"><span>Stream Rate</span><span className="text-[var(--text-primary)]">{signalInfo.sampleRate ? `${(signalInfo.sampleRate / 1000).toFixed(1)} kHz` : '—'}</span></div>
+                                <div className="flex justify-between"><span>Cache</span><span className={signalInfo.cacheStatus === 'HIT' ? 'text-emerald-400' : 'text-[var(--text-primary)]'}>{signalInfo.cacheStatus || 'Live'}</span></div>
+                                <div className="flex justify-between"><span>DAC Output</span><span className="text-[var(--text-primary)]">{signalInfo.contextSampleRate ? `${(signalInfo.contextSampleRate / 1000).toFixed(1)} kHz` : 'Pending'}</span></div>
+                                <div className="flex justify-between"><span>EQ Preamp</span><span className="text-[var(--text-primary)]">{signalInfo.eqHeadroomDb > 0.05 ? `-${signalInfo.eqHeadroomDb.toFixed(1)} dB` : '0.0 dB'}</span></div>
+                                <div className="flex justify-between"><span>True-Peak Limit</span><span className="text-[var(--text-primary)]">{signalInfo.limiterThresholdDb.toFixed(1)} dBFS</span></div>
+                              </div>
+                            )}
                           </div>
                         )}
                         {spatialAudioEnabled && (
@@ -519,6 +628,29 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
           {/* 3. Auxiliary Options Section */}
           <div className="w-1/4 flex items-center justify-end gap-2 sm:gap-3">
+            {/* A-B Section Loop Toggle */}
+            <button
+              onClick={handleAbLoopClick}
+              disabled={!currentTrack}
+              title={
+                abLoopStart == null
+                  ? 'Set A-B loop start (A)'
+                  : abLoopEnd == null
+                    ? 'Set A-B loop end (B)'
+                    : `Looping ${formatTimeDisplay(abLoopStart)} – ${formatTimeDisplay(abLoopEnd)} (click to clear)`
+              }
+              aria-label="Toggle A-B section loop"
+              className={`px-1.5 py-1 rounded text-[10px] font-mono font-semibold border transition-colors disabled:opacity-30 hidden md:inline-flex items-center ${
+                abLoopStart != null && abLoopEnd != null
+                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                  : abLoopStart != null
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                    : 'border-transparent text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+              }`}
+            >
+              {abLoopStart == null ? 'A-B' : abLoopEnd == null ? 'A→?' : 'A⇄B'}
+            </button>
+
             {/* 3D Visualizer Quick Toggle */}
             <button
               onClick={() => {
@@ -791,18 +923,24 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
         </div>
       </motion.div>
 
-      {/* Fullscreen Mobile Player Modal */}
-      <MobileFullscreenPlayer
-        isOpen={isMobilePlayerOpen}
-        onClose={() => setIsMobilePlayerOpen(false)}
-        seek={seek}
-        showQueue={showQueue}
-        setShowQueue={setShowQueue}
-        showLyrics={showLyrics}
-        setShowLyrics={setShowLyrics}
-        showEqualizer={showEqualizer}
-        setShowEqualizer={setShowEqualizer}
-      />
+      {/* Fullscreen Mobile Player Modal — conditionally mounted & lazy-loaded */}
+      <AnimatePresence>
+        {isMobilePlayerOpen && (
+          <Suspense fallback={null}>
+            <MobileFullscreenPlayer
+              isOpen={isMobilePlayerOpen}
+              onClose={() => setIsMobilePlayerOpen(false)}
+              seek={seek}
+              showQueue={showQueue}
+              setShowQueue={setShowQueue}
+              showLyrics={showLyrics}
+              setShowLyrics={setShowLyrics}
+              showEqualizer={showEqualizer}
+              setShowEqualizer={setShowEqualizer}
+            />
+          </Suspense>
+        )}
+      </AnimatePresence>
     </>
   );
 };

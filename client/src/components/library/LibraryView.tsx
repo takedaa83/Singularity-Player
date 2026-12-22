@@ -218,7 +218,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ) : (
         <div className="flex flex-col gap-3">
           {tracks.map(track => (
-            <div key={track.id} className="library-track-item">
+            <div
+              key={track.id}
+              className="library-track-item"
+              style={{ contentVisibility: 'auto', containIntrinsicSize: '0 72px' }}
+            >
               <TrackCard 
                 track={track}
                 isMultiSelectMode={isMultiSelectMode}

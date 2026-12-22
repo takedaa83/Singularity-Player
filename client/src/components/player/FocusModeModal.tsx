@@ -14,30 +14,38 @@ export const FocusModeModal: React.FC<FocusModeModalProps> = ({ onClose }) => {
   const [activeSound, setActiveSound] = useState<AmbientSoundType>('off');
   const [ambientVolume, setAmbientVolume] = useState(0.5);
 
-  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const setPlaying = usePlayerStore((s) => s.setPlaying);
 
   useEffect(() => {
-    let interval: any = null;
-    if (isActive) {
-      interval = setInterval(() => {
-        if (seconds > 0) {
-          setSeconds(seconds - 1);
-        } else if (minutes > 0) {
-          setMinutes(minutes - 1);
-          setSeconds(59);
-        } else {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        ambientSoundService.stop();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    const interval = setInterval(() => {
+      setSeconds((prevSec) => {
+        if (prevSec > 0) return prevSec - 1;
+        setMinutes((prevMin) => {
+          if (prevMin > 0) {
+            return prevMin - 1;
+          }
           setIsActive(false);
           ambientSoundService.stop();
           setPlaying(false);
-          alert('🎉 Focus Session Completed! Take a well-deserved break.');
-        }
-      }, 1000);
-    } else {
-      clearInterval(interval);
-    }
+          return 0;
+        });
+        return 59;
+      });
+    }, 1000);
     return () => clearInterval(interval);
-  }, [isActive, minutes, seconds, setPlaying]);
+  }, [isActive, setPlaying]);
 
   const toggleTimer = () => setIsActive(!isActive);
 
@@ -63,8 +71,17 @@ export const FocusModeModal: React.FC<FocusModeModalProps> = ({ onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-      <div className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Focus Mode"
+      onClick={handleClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative w-full max-w-lg rounded-2xl bg-neutral-900 border border-neutral-800 p-6 text-white shadow-2xl flex flex-col gap-6"
+      >
         <button
           onClick={handleClose}
           className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-white rounded-full hover:bg-neutral-800 transition-colors"

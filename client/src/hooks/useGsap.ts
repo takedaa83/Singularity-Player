@@ -1,32 +1,40 @@
 import { useEffect, useRef } from 'react';
 import { gsap } from 'gsap';
 
+const MAX_STAGGER_ITEMS = 16;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 /**
- * Hook to apply a beautiful staggered fade-in & slide-up animation to elements matching a selector.
- * @param selector CSS selector for target elements (e.g., '.track-card', '.genre-tile')
- * @param triggerDependency Value whose change should trigger the animation (e.g., query, tracks list)
- * @param staggerDelay Delay between each element's animation in seconds
+ * Staggered fade-in for the first visible items matching a selector (capped to avoid long stagger queues on large lists).
  */
 export const useGsapFadeIn = (
   selector: string,
   triggerDependency: any,
-  staggerDelay: number = 0.04
+  staggerDelay: number = 0.03
 ) => {
   useEffect(() => {
+    if (prefersReducedMotion()) return;
     const ctx = gsap.context(() => {
-      const elements = document.querySelectorAll(selector);
-      if (elements.length === 0) return;
+      const all = document.querySelectorAll(selector);
+      if (all.length === 0) return;
+      const elements = Array.from(all).slice(0, MAX_STAGGER_ITEMS);
 
-      gsap.fromTo(elements, 
-        { opacity: 0, y: 15 },
+      gsap.fromTo(
+        elements,
+        { opacity: 0, y: 12 },
         {
           opacity: 1,
           y: 0,
-          duration: 0.45,
+          duration: 0.35,
           stagger: staggerDelay,
           ease: 'power3.out',
-          force3D: true, // Forces GPU acceleration
-          clearProps: 'transform,opacity', // clear styles after animation completes
+          clearProps: 'transform,opacity',
         }
       );
     });
@@ -36,27 +44,24 @@ export const useGsapFadeIn = (
 };
 
 /**
- * Hook to apply a smooth springy scale/glow animation on hover using GSAP.
+ * Lightweight hover lift that clears GPU promotion on mouseleave (avoids pinning hundreds of compositor layers).
  */
 export const useGsapHover = <T extends HTMLElement = HTMLDivElement>(
-  scale: number = 1.025,
+  scale: number = 1.02,
   yOffset: number = -2
 ) => {
   const ref = useRef<T | null>(null);
 
   useEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || prefersReducedMotion()) return;
 
     const onMouseEnter = () => {
       gsap.to(el, {
-        scale: scale,
+        scale,
         y: yOffset,
-        duration: 0.3,
-        ease: 'power3.out', // Extremely smooth cubic ease for fluid interaction
-        boxShadow: '0 10px 25px -5px rgba(255, 255, 255, 0.08), 0 8px 10px -6px rgba(255, 255, 255, 0.08)',
-        borderColor: 'rgba(255, 255, 255, 0.22)',
-        force3D: true, // Promotes element to a GPU composted layer
+        duration: 0.22,
+        ease: 'power3.out',
         overwrite: 'auto',
       });
     };
@@ -65,11 +70,9 @@ export const useGsapHover = <T extends HTMLElement = HTMLDivElement>(
       gsap.to(el, {
         scale: 1,
         y: 0,
-        duration: 0.25,
+        duration: 0.2,
         ease: 'power2.out',
-        boxShadow: 'none',
-        borderColor: '', // resets to default stylesheet border
-        force3D: true, // Keep GPU composting active
+        clearProps: 'transform',
         overwrite: 'auto',
       });
     };
@@ -80,6 +83,7 @@ export const useGsapHover = <T extends HTMLElement = HTMLDivElement>(
     return () => {
       el.removeEventListener('mouseenter', onMouseEnter);
       el.removeEventListener('mouseleave', onMouseLeave);
+      gsap.killTweensOf(el);
     };
   }, [scale, yOffset]);
 

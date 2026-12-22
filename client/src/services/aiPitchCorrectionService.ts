@@ -95,24 +95,24 @@ class AiPitchCorrectionService {
   public quantizeFrequency(freq: number): number {
     if (!this.config.enabled || freq <= 0) return freq;
 
-    // Convert Hz to MIDI Note
+    // Convert Hz to MIDI Note with proper mod-12 wraparound (handles negative values and B↔C boundary)
     const midiNote = 69 + 12 * Math.log2(freq / 440);
-    const noteInOctave = Math.round(midiNote) % 12;
+    const roundedMidi = Math.round(midiNote);
+    const noteInOctave = ((roundedMidi % 12) + 12) % 12;
     const allowedNotes = SCALE_NOTES[this.config.scale] || SCALE_NOTES.chromatic;
 
-    let closestNote = allowedNotes[0];
-    let minDiff = Math.abs(noteInOctave - allowedNotes[0]);
-
-    allowedNotes.forEach((n) => {
-      const diff = Math.abs(noteInOctave - n);
-      if (diff < minDiff) {
-        minDiff = diff;
-        closestNote = n;
+    let closestDelta = 12;
+    for (const n of allowedNotes) {
+      // Shortest signed semitone distance on the 12-tone pitch circle
+      let delta = n - noteInOctave;
+      if (delta > 6) delta -= 12;
+      else if (delta < -6) delta += 12;
+      if (Math.abs(delta) < Math.abs(closestDelta)) {
+        closestDelta = delta;
       }
-    });
+    }
 
-    const octave = Math.floor(midiNote / 12);
-    const targetMidi = octave * 12 + closestNote;
+    const targetMidi = roundedMidi + closestDelta;
     const targetFreq = 440 * Math.pow(2, (targetMidi - 69) / 12);
 
     // Exponential smoothing retune interpolation

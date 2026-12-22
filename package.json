@@ -1,6 +1,6 @@
 {
   "name": "singularity-player-monorepo",
-  "version": "2.0.4",
+  "version": "3.0.0",
   "description": "Singularity Player - Enterprise-Grade Audiophile Music Streaming, Desktop & Intelligence Platform",
   "author": "takedaa83",
   "homepage": "https://github.com/takedaa83/Singularity-Player",
@@ -29,18 +29,6 @@
     "lint": "npm run lint --workspace=client",
     "test": "echo \"No tests defined\""
   },
-  "dependencies": {
-    "archiver": "^6.0.2",
-    "compression": "^1.8.1",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "express-rate-limit": "^7.2.0",
-    "helmet": "^7.1.0",
-    "multer": "^1.4.5-lts.1",
-    "music-metadata": "7.14.0",
-    "undici": "^6.19.8"
-  },
   "build": {
     "appId": "com.singularity.musicplayer",
     "productName": "Singularity Player",
@@ -51,15 +39,13 @@
       "electron/**/*",
       "client/dist/**/*",
       "server/dist/**/*",
-      "server/data/**/*",
-      "build/**/*",
+      "build/icon.*",
       "package.json"
     ],
     "asarUnpack": [
       "client/dist/**/*",
       "server/dist/**/*",
-      "server/data/**/*",
-      "build/**/*"
+      "build/icon.*"
     ],
     "win": {
       "icon": "build/icon.ico",
@@ -74,9 +60,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Singularity Player",
-      "installerIcon": "build/installerIcon.ico",
-      "uninstallerIcon": "build/uninstallerIcon.ico",
-      "installerHeaderIcon": "build/installerIcon.ico"
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
     }
   },
   "devDependencies": {
@@ -88,13 +74,5 @@
     "png-to-ico": "^3.0.2",
     "sharp": "^0.35.3",
     "wait-on": "^9.1.0"
-  },
-  "optionalDependencies": {
-    "@rolldown/binding-android-arm64": "1.0.3",
-    "@rolldown/binding-linux-x64-gnu": "^1.0.0",
-    "@tailwindcss/oxide-android-arm64": "^4.0.0",
-    "@tailwindcss/oxide-linux-x64-gnu": "^4.0.0",
-    "lightningcss-android-arm64": "^1.29.0",
-    "lightningcss-linux-x64-gnu": "^1.29.0"
   }
 }

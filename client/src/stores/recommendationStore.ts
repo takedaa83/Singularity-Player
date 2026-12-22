@@ -26,6 +26,7 @@ export const useRecommendationStore = create<RecommendationStore>((set) => ({
   },
 
   invalidate: () => {
+    recommendationEngine.invalidateCache();
     set({ sections: [] });
   },
 }));

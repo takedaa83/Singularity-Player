@@ -56,11 +56,18 @@ export const AiSimilarityModal: React.FC<AiSimilarityModalProps> = ({ onClose })
         {currentTrack && (
           <div className="p-4 rounded-xl bg-black/40 border border-neutral-800 flex items-center justify-between">
             <div className="flex items-center gap-3 min-w-0">
-              <img
-                src={api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId) || '/icons.svg'}
-                alt={currentTrack.title}
-                className="w-12 h-12 rounded-lg object-cover border border-neutral-800"
-              />
+              {api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId) ? (
+                <img
+                  src={api.coverUrl(currentTrack.coverArtUrl || (currentTrack as any).coverUrl, currentTrack.videoId)!}
+                  alt={currentTrack.title}
+                  decoding="async"
+                  className="w-12 h-12 rounded-lg object-cover border border-neutral-800"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-lg bg-neutral-800 border border-neutral-700 flex items-center justify-center text-neutral-500 shrink-0">
+                  <Disc className="w-5 h-5" />
+                </div>
+              )}
               <div className="flex flex-col min-w-0">
                 <span className="text-sm font-semibold truncate text-white">{currentTrack.title}</span>
                 <span className="text-xs text-neutral-400 truncate">{currentTrack.artist}</span>

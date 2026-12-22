@@ -6,9 +6,14 @@ on:
       - 'v*'
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-release:
     runs-on: windows-latest
+    timeout-minutes: 30
 
     permissions:
       contents: write
@@ -27,6 +32,14 @@ jobs:
 
       - name: Install Monorepo Dependencies
         run: npm ci
+
+      - name: Syntax-Check Electron and Service Worker Scripts
+        run: |
+          node --check electron/main.js
+          node --check electron/splashPreload.js
+          node --check electron/discordRpc.js
+          node --check client/public/sw.js
+          node --check scripts/generateIcons.js
 
       - name: Generate High-Resolution Icons
         run: node scripts/generateIcons.js

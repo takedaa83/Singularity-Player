@@ -1,4 +1,4 @@
-import { Component, ReactNode, StrictMode, useState, useEffect } from 'react'
+import { Component, ReactNode, StrictMode, useMemo } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ThemeProvider, CssBaseline } from '@mui/material'
 import { HashRouter } from 'react-router-dom'
@@ -94,8 +94,8 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
             onClick={this.handleClearCacheAndReload}
             style={{
               padding: '10px 20px',
-              backgroundColor: '#f59e0b',
-              color: '#000000',
+              backgroundColor: '#fa2d55',
+              color: '#ffffff',
               border: 'none',
               borderRadius: '8px',
               fontWeight: 'bold',
@@ -113,33 +113,19 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 
 const DynamicThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const accentColor = useSettingsStore((s) => s.settings.accentColor);
-  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(
-    document.documentElement.classList.contains('light') ? 'light' : 'dark'
+  const themeSetting = useSettingsStore((s) => s.settings.theme);
+  const themeMode: 'light' | 'dark' = themeSetting === 'light' ? 'light' : 'dark';
+
+  const currentTheme = useMemo(
+    () => getMuiTheme(themeMode, accentColor),
+    [themeMode, accentColor]
   );
-
-  useEffect(() => {
-    const observer = new MutationObserver(() => {
-      const isLight = document.documentElement.classList.contains('light');
-      setThemeMode(isLight ? 'light' : 'dark');
-    });
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class'],
-    });
-
-    const isLight = document.documentElement.classList.contains('light');
-    setThemeMode(isLight ? 'light' : 'dark');
-
-    return () => observer.disconnect();
-  }, []);
-
-  const currentTheme = getMuiTheme(themeMode, accentColor);
 
   return <ThemeProvider theme={currentTheme}>{children}</ThemeProvider>;
 };
 
 import { validateAndRepairBaseUrl } from './utils/api'
+import { useToastStore } from './hooks/useToast'
 
 // Probe the stored custom server URL once on startup. If it's unreachable
 // (e.g. leftover localhost:3001 from a dev session), clear it so the app
@@ -157,13 +143,31 @@ createRoot(document.getElementById('root')!).render(
       </DynamicThemeProvider>
     </ErrorBoundary>
   </StrictMode>,
-)
+);
 
-// Register Service Worker for PWA Offline Mode
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+// Clear the initial splash recovery timer now that React has mounted
+(window as unknown as { __singularityClearSplashTimer?: () => void }).__singularityClearSplashTimer?.();
+
+// Register Service Worker for PWA Offline Mode (web only — skip inside Electron)
+const isElectronEnv = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
+if (!isElectronEnv && 'serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch((err) => {
-      console.warn('[PWA] Service Worker registration failed:', err);
-    });
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              worker.postMessage({ type: 'SKIP_WAITING' });
+              useToastStore.getState().addToast('Singularity updated to the latest version — refresh to apply.', 'info');
+            }
+          });
+        });
+      })
+      .catch((err) => {
+        console.warn('[PWA] Service Worker registration failed:', err);
+      });
   });
 }

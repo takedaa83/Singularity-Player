@@ -3,10 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Singularity Player 2.0</title>
+<title>Singularity</title>
 <style>
-  /* Reset & Core */
-  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+  *, *::before, *::after {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 
   html, body {
     width: 100%;
@@ -19,319 +22,527 @@
     user-select: none;
     -webkit-app-region: drag;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Segoe UI Variable Display', 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   }
 
-  /* Obsidian Studio Card */
+  /* Quiet obsidian glass card sized inside the 660x480 window so shadows never clip */
   .splash-card {
     position: relative;
-    width: 620px;
-    height: 420px;
-    background: #08080a;
-    border-radius: 20px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    width: 600px;
+    height: 390px;
+    border-radius: 26px;
+    background: linear-gradient(180deg, #131316 0%, #0b0b0d 55%, #08080a 100%);
+    border: 1px solid rgba(255, 255, 255, 0.075);
     box-shadow:
-      0 32px 80px rgba(0, 0, 0, 0.9),
-      0 0 0 1px rgba(255, 255, 255, 0.03),
-      0 0 80px rgba(99, 102, 241, 0.06);
+      0 22px 44px rgba(0, 0, 0, 0.62),
+      0 6px 16px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     opacity: 0;
-    transform: scale(0.985);
-    animation: card-reveal 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    transform: scale(0.968) translateY(8px);
+    animation: card-enter 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    will-change: transform, opacity;
   }
 
-  @keyframes card-reveal {
+  @keyframes card-enter {
     to {
       opacity: 1;
-      transform: scale(1);
+      transform: scale(1) translateY(0);
     }
   }
 
-  /* Radial Ambient Depth */
-  .ambient-glow {
+  /* Subtle top specular edge highlight */
+  .top-rim {
     position: absolute;
-    width: 380px;
-    height: 380px;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    background: radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, rgba(139, 92, 246, 0.04) 40%, transparent 70%);
+    top: 0;
+    left: 14%;
+    right: 14%;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.22) 50%,
+      transparent 100%
+    );
+    opacity: 0;
+    animation: fade-in 0.9s 0.12s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     pointer-events: none;
-    z-index: 1;
+    z-index: 3;
   }
 
-  /* Emblem & Core */
-  .emblem-wrapper {
+  /* Ultra-subtle drifting ambient washes (warm rose-champagne + cool mist) */
+  .ambient {
+    position: absolute;
+    inset: -30%;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    animation: ambient-in 1.3s 0.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes ambient-in {
+    to { opacity: 1; }
+  }
+
+  .wash-warm {
+    position: absolute;
+    width: 420px;
+    height: 420px;
+    top: 12%;
+    left: 24%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(250, 45, 85, 0.085) 0%, rgba(250, 45, 85, 0.025) 42%, transparent 72%);
+    animation: drift-warm 9s ease-in-out infinite alternate;
+  }
+
+  .wash-cool {
+    position: absolute;
+    width: 440px;
+    height: 440px;
+    bottom: 8%;
+    right: 20%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(226, 232, 240, 0.055) 0%, rgba(148, 163, 184, 0.018) 46%, transparent 74%);
+    animation: drift-cool 11s ease-in-out infinite alternate;
+  }
+
+  @keyframes drift-warm {
+    from { transform: translate(-18px, -10px) scale(1); }
+    to { transform: translate(22px, 14px) scale(1.06); }
+  }
+
+  @keyframes drift-cool {
+    from { transform: translate(16px, 12px) scale(1.04); }
+    to { transform: translate(-20px, -12px) scale(0.96); }
+  }
+
+  /* Subtle anti-banding micro grain */
+  .grain {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.024;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  }
+
+  /* Content stack */
+  .stage {
     position: relative;
     z-index: 2;
     display: flex;
+    flex-direction: column;
+    align-items: center;
+    transform: translateY(-4px);
+  }
+
+  /* Geometric acoustic aperture mark */
+  .mark-wrap {
+    position: relative;
+    width: 76px;
+    height: 76px;
+    display: flex;
     align-items: center;
     justify-content: center;
-    margin-bottom: 26px;
+    margin-bottom: 24px;
   }
 
-  .pulse-ring {
+  .mark-ripple {
     position: absolute;
-    width: 86px;
-    height: 86px;
+    width: 56px;
+    height: 56px;
     border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    animation: ring-breathe 4s ease-in-out infinite;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    opacity: 0;
+    transform: scale(0.65);
+    animation: ripple-once 1.35s 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     pointer-events: none;
   }
 
-  .pulse-ring-outer {
-    position: absolute;
-    width: 114px;
-    height: 114px;
-    border-radius: 50%;
-    border: 1px dashed rgba(255, 255, 255, 0.04);
-    animation: ring-rotate 28s linear infinite;
-    pointer-events: none;
+  @keyframes ripple-once {
+    0% { opacity: 0; transform: scale(0.68); }
+    24% { opacity: 0.32; }
+    100% { opacity: 0; transform: scale(1.48); }
   }
 
-  @keyframes ring-breathe {
-    0%, 100% { transform: scale(1); opacity: 0.4; }
-    50% { transform: scale(1.08); opacity: 0.8; }
+  .mark-svg {
+    width: 64px;
+    height: 64px;
+    overflow: visible;
   }
 
-  @keyframes ring-rotate {
+  .ring-outer {
+    stroke-dasharray: 163.4;
+    stroke-dashoffset: 163.4;
+    transform-origin: 32px 32px;
+    transform: rotate(-90deg);
+    animation: draw-stroke 1.05s 0.08s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .orbit-sheen {
+    transform-origin: 32px 32px;
+    opacity: 0;
+    animation:
+      fade-in 0.8s 0.65s ease-out forwards,
+      slow-orbit 14s linear infinite;
+  }
+
+  @keyframes slow-orbit {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
   }
 
-  .emblem-icon {
-    width: 58px;
-    height: 58px;
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+  .arc-a {
+    stroke-dasharray: 28;
+    stroke-dashoffset: 28;
+    transform-origin: 32px 32px;
+    animation: draw-stroke 0.8s 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 
-  .emblem-icon svg {
-    width: 100%;
-    height: 100%;
-    filter: drop-shadow(0 4px 16px rgba(99, 102, 241, 0.35));
+  .arc-b {
+    stroke-dasharray: 28;
+    stroke-dashoffset: 28;
+    transform-origin: 32px 32px;
+    animation: draw-stroke 0.8s 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 
-  /* Branding */
-  .brand-title {
-    position: relative;
-    z-index: 2;
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: 0.36em;
-    color: #ffffff;
-    text-transform: uppercase;
-    margin-bottom: 6px;
-    text-indent: 0.36em;
+  .core-dot {
+    transform-origin: 32px 32px;
+    transform: scale(0);
     opacity: 0;
-    transform: translateY(6px);
-    animation: fade-slide-up 0.7s 0.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation:
+      core-settle 0.65s 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards,
+      core-breathe 4.2s 1.2s ease-in-out infinite;
   }
 
-  .brand-subtitle {
-    position: relative;
-    z-index: 2;
-    font-size: 8.5px;
+  @keyframes draw-stroke {
+    to { stroke-dashoffset: 0; }
+  }
+
+  @keyframes core-settle {
+    to {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+
+  @keyframes core-breathe {
+    0%, 100% { transform: scale(1); opacity: 0.92; }
+    50% { transform: scale(1.12); opacity: 1; }
+  }
+
+  /* Wordmark with masked rise */
+  .wordmark-mask {
+    overflow: hidden;
+    padding: 2px 4px;
+    margin-bottom: 5px;
+  }
+
+  .wordmark {
+    font-size: 27px;
     font-weight: 600;
-    letter-spacing: 0.26em;
-    color: rgba(255, 255, 255, 0.42);
-    text-transform: uppercase;
-    text-indent: 0.26em;
+    letter-spacing: -0.032em;
+    line-height: 1.12;
+    background: linear-gradient(180deg, #ffffff 0%, rgba(244, 244, 246, 0.82) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    transform: translateY(105%);
+    opacity: 0;
+    animation: word-rise 0.78s 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes word-rise {
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+
+  .subtitle {
+    font-size: 12.5px;
+    font-weight: 400;
+    letter-spacing: 0.015em;
+    color: rgba(244, 244, 246, 0.44);
     margin-bottom: 34px;
     opacity: 0;
-    transform: translateY(4px);
-    animation: fade-slide-up 0.7s 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    transform: translateY(6px);
+    animation: soft-rise 0.72s 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
-  @keyframes fade-slide-up {
+  @keyframes soft-rise {
     to {
       opacity: 1;
       transform: translateY(0);
     }
   }
 
-  /* Telemetry Status Line */
-  .telemetry-status {
-    position: relative;
-    z-index: 2;
-    font-size: 9px;
-    font-weight: 500;
-    letter-spacing: 0.22em;
-    color: rgba(255, 255, 255, 0.32);
-    text-transform: uppercase;
-    margin-bottom: 12px;
-    height: 14px;
-    font-family: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
-    transition: opacity 0.25s ease;
-    opacity: 0;
-    animation: fade-slide-up 0.6s 0.35s ease-out forwards;
+  @keyframes fade-in {
+    to { opacity: 1; }
   }
 
-  /* Precision Loading Bar */
+  /* Razor-thin calm progress bar */
+  .progress-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 11px;
+    opacity: 0;
+    transform: translateY(4px);
+    animation: soft-rise 0.65s 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
   .bar-track {
     position: relative;
-    z-index: 2;
-    width: 180px;
-    height: 2px;
-    background: rgba(255, 255, 255, 0.07);
-    border-radius: 2px;
+    width: 148px;
+    height: 1.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
     overflow: hidden;
-    opacity: 0;
-    animation: fade-slide-up 0.6s 0.4s ease-out forwards;
   }
 
-  .bar-indicator {
+  .bar-indeterminate {
     position: absolute;
-    top: 0;
-    left: 0;
+    inset: 0;
+    width: 42%;
     height: 100%;
-    width: 35%;
-    background: linear-gradient(90deg,
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
       transparent 0%,
-      rgba(165, 180, 252, 0.8) 50%,
-      rgba(255, 255, 255, 0.95) 75%,
+      rgba(255, 255, 255, 0.78) 50%,
       transparent 100%
     );
-    border-radius: 2px;
-    animation: bar-sweep 1.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation: silk-glide 1.9s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+    transition: opacity 0.2s ease;
   }
 
-  @keyframes bar-sweep {
-    0%   { transform: translateX(-100%); }
-    100% { transform: translateX(320%); }
-  }
-
-  /* Version & System Spec */
-  .system-meta {
+  .bar-complete {
     position: absolute;
-    bottom: 20px;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 8.5px;
-    font-weight: 500;
-    color: rgba(255, 255, 255, 0.2);
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.95));
+    transform-origin: left center;
+    transform: scaleX(0);
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .meta-dot {
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.15);
-  }
-
-  /* Exit Transition */
-  .splash-card.exit {
-    transition: opacity 0.45s cubic-bezier(0.4, 0, 0.2, 1), transform 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+  .splash-card.completing .bar-indeterminate {
     opacity: 0;
-    transform: scale(1.015);
+  }
+
+  .splash-card.completing .bar-complete {
+    transform: scaleX(1);
+  }
+
+  @keyframes silk-glide {
+    0% { transform: translateX(-115%); }
+    100% { transform: translateX(350%); }
+  }
+
+  .status-line {
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    color: rgba(244, 244, 246, 0.34);
+    height: 15px;
+    line-height: 15px;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+  }
+
+  .status-line.swapping {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+
+  /* Quiet version footer */
+  .version-tag {
+    position: absolute;
+    bottom: 22px;
+    z-index: 2;
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    color: rgba(244, 244, 246, 0.2);
+    opacity: 0;
+    animation: fade-in 0.8s 0.62s ease-out forwards;
+  }
+
+  /* Silky exit transition */
+  .splash-card.exit {
+    transition:
+      opacity 0.32s cubic-bezier(0.32, 0, 0.67, 0),
+      transform 0.32s cubic-bezier(0.32, 0, 0.67, 0),
+      filter 0.32s cubic-bezier(0.32, 0, 0.67, 0);
+    opacity: 0;
+    transform: scale(0.976) translateY(-6px);
+    filter: blur(5px);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .splash-card,
+    .top-rim,
+    .ambient,
+    .wash-warm,
+    .wash-cool,
+    .mark-ripple,
+    .ring-outer,
+    .orbit-sheen,
+    .arc-a,
+    .arc-b,
+    .core-dot,
+    .wordmark,
+    .subtitle,
+    .progress-wrap,
+    .bar-indeterminate,
+    .version-tag {
+      animation: none !important;
+      opacity: 1 !important;
+      transform: none !important;
+      stroke-dashoffset: 0 !important;
+    }
+    .mark-ripple { opacity: 0 !important; }
+    .bar-indeterminate { width: 100%; opacity: 0.35; }
+    .splash-card.exit { transition: opacity 0.18s ease; filter: none; }
   }
 </style>
 </head>
 <body>
   <div class="splash-card" id="splash">
-    <div class="ambient-glow"></div>
+    <div class="top-rim"></div>
+    <div class="ambient">
+      <div class="wash-warm"></div>
+      <div class="wash-cool"></div>
+    </div>
+    <div class="grain"></div>
 
-    <!-- Monogram Emblem -->
-    <div class="emblem-wrapper">
-      <div class="pulse-ring-outer"></div>
-      <div class="pulse-ring"></div>
-      <div class="emblem-icon">
-        <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <div class="stage">
+      <div class="mark-wrap">
+        <div class="mark-ripple"></div>
+        <svg class="mark-svg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <defs>
-            <linearGradient id="emblem-grad" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+            <linearGradient id="ring-metal" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+              <stop offset="55%" stop-color="#e4e4e7" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0.1"/>
+            </linearGradient>
+            <linearGradient id="orbit-light" x1="6" y1="32" x2="58" y2="32" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+              <stop offset="50%" stop-color="#ffffff" stop-opacity="0.45"/>
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+            </linearGradient>
+            <linearGradient id="arc-tint" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+              <stop offset="100%" stop-color="#fa2d55" stop-opacity="0.58"/>
+            </linearGradient>
+            <radialGradient id="core-fill" cx="40%" cy="35%" r="65%">
               <stop offset="0%" stop-color="#ffffff"/>
-              <stop offset="60%" stop-color="#c7d2fe"/>
-              <stop offset="100%" stop-color="#818cf8"/>
-            </linearGradient>
-            <linearGradient id="inner-glow" x1="24" y1="12" x2="24" y2="36" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.9"/>
-              <stop offset="100%" stop-color="#6366f1" stop-opacity="0.4"/>
-            </linearGradient>
+              <stop offset="65%" stop-color="#f4f4f5"/>
+              <stop offset="100%" stop-color="#fa2d55" stop-opacity="0.75"/>
+            </radialGradient>
           </defs>
-          <!-- Geometric Acoustic Monogram -->
-          <circle cx="24" cy="24" r="21" stroke="url(#emblem-grad)" stroke-width="1.2" stroke-opacity="0.35"/>
-          <path d="M24 8L38 24L24 40L10 24L24 8Z" stroke="url(#emblem-grad)" stroke-width="1.4" stroke-linejoin="round"/>
-          <circle cx="24" cy="24" r="4.5" fill="url(#inner-glow)"/>
+
+          <!-- Faint inner guide -->
+          <circle cx="32" cy="32" r="26" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+          <!-- Main drawn aperture ring -->
+          <circle class="ring-outer" cx="32" cy="32" r="26" stroke="url(#ring-metal)" stroke-width="1.15" stroke-linecap="round"/>
+          <!-- Delicate rotating rim glint -->
+          <circle class="orbit-sheen" cx="32" cy="32" r="26" stroke="url(#orbit-light)" stroke-width="1.15" stroke-dasharray="36 128" stroke-linecap="round"/>
+          <!-- Balanced acoustic groove arcs -->
+          <path class="arc-a" d="M18.09 26.94A14.8 14.8 0 0 1 39.40 19.18" stroke="url(#arc-tint)" stroke-width="1.35" stroke-linecap="round"/>
+          <path class="arc-b" d="M45.91 37.06A14.8 14.8 0 0 1 24.60 44.82" stroke="url(#arc-tint)" stroke-width="1.35" stroke-linecap="round"/>
+          <!-- Quiet singularity core -->
+          <circle class="core-dot" cx="32" cy="32" r="3.4" fill="url(#core-fill)"/>
         </svg>
+      </div>
+
+      <div class="wordmark-mask">
+        <div class="wordmark">Singularity</div>
+      </div>
+      <div class="subtitle">Music Player</div>
+
+      <div class="progress-wrap">
+        <div class="bar-track">
+          <div class="bar-indeterminate"></div>
+          <div class="bar-complete"></div>
+        </div>
+        <div class="status-line" id="statusText">Starting audio engine…</div>
       </div>
     </div>
 
-    <!-- Title & Subtitle -->
-    <div class="brand-title">Singularity</div>
-    <div class="brand-subtitle">Studio Audio Architecture · Bit-Perfect DSP</div>
-
-    <!-- Live Telemetry Status -->
-    <div class="telemetry-status" id="statusText">Initializing Audio Engine</div>
-
-    <!-- Progress Track -->
-    <div class="bar-track">
-      <div class="bar-indicator"></div>
-    </div>
-
-    <!-- System Metadata -->
-    <div class="system-meta">
-      <span>Singularity v2.0.4</span>
-      <div class="meta-dot"></div>
-      <span>DAC 32-Bit Float</span>
-      <div class="meta-dot"></div>
-      <span>Lossless Bus</span>
-    </div>
+    <div class="version-tag">3.0.0</div>
   </div>
 
   <script>
     const phases = [
-      'Initializing Audio Engine',
-      'Mounting Bit-Perfect Pipeline',
-      'Calibrating DSP Equalizer',
-      'Synchronizing Audio Stream',
-      'Ready'
+      'Starting audio engine…',
+      'Loading your library…',
+      'Almost ready…'
     ];
     let phaseIdx = 0;
     const statusEl = document.getElementById('statusText');
+    const splashEl = document.getElementById('splash');
+    let statusTimer = null;
+    let isClosing = false;
 
     function swapStatus(text) {
       if (!statusEl) return;
-      statusEl.style.opacity = '0';
-      setTimeout(() => {
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      statusEl.classList.add('swapping');
+      statusTimer = setTimeout(() => {
         statusEl.textContent = text;
-        statusEl.style.opacity = '1';
+        statusEl.classList.remove('swapping');
+        statusTimer = null;
       }, 200);
     }
 
-    const statusInterval = setInterval(() => {
-      phaseIdx = (phaseIdx + 1) % (phases.length - 1);
+    const phaseInterval = setInterval(() => {
+      if (isClosing || phaseIdx >= phases.length - 1) return;
+      phaseIdx += 1;
       swapStatus(phases[phaseIdx]);
-    }, 700);
+    }, 1150);
 
-    const { ipcRenderer } = require('electron');
-
-    ipcRenderer.on('splash:close', () => {
-      clearInterval(statusInterval);
-      swapStatus('Ready');
+    const handleClose = () => {
+      if (isClosing) return;
+      isClosing = true;
+      clearInterval(phaseInterval);
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      if (splashEl) {
+        splashEl.classList.add('completing');
+      }
+      if (statusEl) {
+        statusEl.classList.remove('swapping');
+        statusEl.textContent = 'Ready';
+      }
       setTimeout(() => {
-        const splash = document.getElementById('splash');
-        if (splash) {
-          splash.classList.add('exit');
+        if (splashEl) {
+          splashEl.classList.add('exit');
         }
         setTimeout(() => {
-          ipcRenderer.send('splash:closed');
-        }, 450);
-      }, 150);
-    });
+          window.splashAPI?.notifyClosed();
+        }, 340);
+      }, 120);
+    };
+
+    if (window.splashAPI && typeof window.splashAPI.onClose === 'function') {
+      window.splashAPI.onClose(handleClose);
+    }
   </script>
 </body>
 </html>

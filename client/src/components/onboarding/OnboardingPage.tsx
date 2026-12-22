@@ -62,41 +62,64 @@ const INITIAL_ARTISTS: ArtistItem[] = [
   { id: 'dua-lipa', name: 'Dua Lipa', image: '', genre: 'Dance Pop', related: ['Charli xcx', 'Calvin Harris', 'Bebe Rexha'] }
 ];
 
+const artistImageCache = new Map<string, string>();
+const MAX_ARTIST_IMAGE_CACHE = 150;
+
 // Fetch REAL related artists from similarity graph. Never invent fake names.
-const fetchSimilarArtists = async (artistName: string, limit = 3): Promise<string[]> => {
+const fetchSimilarArtists = async (artistName: string, limit = 3, signal?: AbortSignal): Promise<string[]> => {
   try {
-    const res = await api.similarArtists(artistName, limit);
+    const res = await api.similarArtists(artistName, limit, signal);
     return res?.artists || [];
-  } catch (e) {
-    console.warn('[Onboarding] Similar-artist lookup failed:', e);
+  } catch (e: any) {
+    if (e?.name !== 'AbortError') {
+      console.warn('[Onboarding] Similar-artist lookup failed:', e);
+    }
     return [];
   }
 };
 
-// High-reliability official artist image resolver querying iTunes Search API / Deezer
-const fetchRealArtistImage = async (artistName: string): Promise<string | null> => {
+// High-reliability official artist image resolver querying iTunes Search API / server search
+const fetchRealArtistImage = async (artistName: string, signal?: AbortSignal): Promise<string | null> => {
+  const key = artistName.trim().toLowerCase();
+  if (artistImageCache.has(key)) {
+    return artistImageCache.get(key) || null;
+  }
+
+  let resolved: string | null = null;
   try {
-    const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=album&limit=1`);
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(artistName)}&entity=album&limit=1`,
+      { signal }
+    );
     if (res.ok) {
       const data = await res.json();
       if (data?.results?.[0]?.artworkUrl100) {
-        return data.results[0].artworkUrl100.replace('100x100bb', '600x600bb');
+        resolved = data.results[0].artworkUrl100.replace('100x100bb', '600x600bb');
       }
     }
-  } catch (e) {
-    // Ignore error and try fallback
+  } catch (e: any) {
+    if (e?.name === 'AbortError') return null;
   }
 
-  try {
-    const results = await api.search(`${artistName} official`);
-    if (results && results.length > 0) {
-      return api.coverUrl(results[0].coverArtUrl, results[0].videoId);
+  if (!resolved) {
+    try {
+      const results = await api.search(`${artistName} official`, signal);
+      if (results && results.length > 0) {
+        resolved = api.coverUrl(results[0].coverArtUrl, results[0].videoId);
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return null;
     }
-  } catch (e) {
-    // Ignore error
   }
 
-  return null;
+  if (resolved) {
+    if (artistImageCache.size >= MAX_ARTIST_IMAGE_CACHE) {
+      const oldest = artistImageCache.keys().next().value;
+      if (oldest !== undefined) artistImageCache.delete(oldest);
+    }
+    artistImageCache.set(key, resolved);
+  }
+  return resolved;
 };
 
 // Fallback Colored Initials Avatar component for artists
@@ -145,7 +168,9 @@ export const OnboardingPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<ArtistItem[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const searchTimeoutRef = useRef<any>(null);
+  const searchTimeoutRef = useRef<number | null>(null);
+  const lifecycleAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
 
   // Payoff animation transition state
   const [isBuilding, setIsBuilding] = useState(false);
@@ -155,21 +180,29 @@ export const OnboardingPage: React.FC = () => {
 
   // Fetch real official artist images on load for INITIAL_ARTISTS
   useEffect(() => {
-    let isMounted = true;
+    isMountedRef.current = true;
+    const controller = new AbortController();
+    lifecycleAbortRef.current = controller;
+
     const loadImages = async () => {
-      const updated = await Promise.all(
-        artistList.map(async (artist) => {
-          if (artist.image) return artist;
-          const realImg = await fetchRealArtistImage(artist.name);
-          return { ...artist, image: realImg || '' };
+      const resolvedEntries = await Promise.all(
+        INITIAL_ARTISTS.map(async (artist) => {
+          const realImg = await fetchRealArtistImage(artist.name, controller.signal);
+          return [artist.id, realImg || ''] as const;
         })
       );
-      if (isMounted) {
-        setArtistList(updated);
+      if (!controller.signal.aborted && isMountedRef.current) {
+        const imgMap = new Map(resolvedEntries);
+        setArtistList((prev) =>
+          prev.map((a) => (!a.image && imgMap.has(a.id) ? { ...a, image: imgMap.get(a.id)! } : a))
+        );
       }
     };
     loadImages();
-    return () => { isMounted = false; };
+    return () => {
+      isMountedRef.current = false;
+      controller.abort();
+    };
   }, []);
 
   const toggleLanguage = (id: string) => {
@@ -196,10 +229,12 @@ export const OnboardingPage: React.FC = () => {
 
     setIsSearching(true);
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    const controller = new AbortController();
 
-    searchTimeoutRef.current = setTimeout(async () => {
+    searchTimeoutRef.current = window.setTimeout(async () => {
       try {
-        const results = await api.search(`${searchQuery.trim()} artist`);
+        const results = await api.search(`${searchQuery.trim()} artist`, controller.signal);
+        if (controller.signal.aborted || !isMountedRef.current) return;
         if (results && results.length > 0) {
           const mapped: ArtistItem[] = results.slice(0, 8).map(t => ({
             id: `api-${t.id}`,
@@ -209,74 +244,92 @@ export const OnboardingPage: React.FC = () => {
             isCustom: true
           }));
           setSearchResults(mapped);
+        } else {
+          setSearchResults([]);
         }
-      } catch (err) {
-        console.warn('[Onboarding] Search error:', err);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('[Onboarding] Search error:', err);
+        }
       } finally {
-        setIsSearching(false);
+        if (!controller.signal.aborted && isMountedRef.current) {
+          setIsSearching(false);
+        }
       }
     }, 350);
 
     return () => {
+      controller.abort();
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     };
   }, [searchQuery]);
 
   // Recursive Related Artist Spawning with REAL similarity graph resolution
   const toggleArtist = async (artist: ArtistItem) => {
-    const next = new Set(selectedArtists);
-    const isSelecting = !next.has(artist.id);
+    let isSelecting = false;
+    setSelectedArtists((prev) => {
+      const next = new Set(prev);
+      if (next.has(artist.id)) {
+        next.delete(artist.id);
+        isSelecting = false;
+      } else {
+        next.add(artist.id);
+        isSelecting = true;
+      }
+      return next;
+    });
 
-    if (isSelecting) {
-      next.add(artist.id);
+    if (!isSelecting) return;
 
-      // Fetch REAL related artists from similarity graph (never invent fake Radio/Station names!)
-      const relatedNames = artist.related?.length
-        ? artist.related
-        : await fetchSimilarArtists(artist.name, 3);
+    const signal = lifecycleAbortRef.current?.signal;
+    // Fetch REAL related artists from similarity graph (never invent fake Radio/Station names!)
+    const relatedNames = artist.related?.length
+      ? artist.related
+      : await fetchSimilarArtists(artist.name, 3, signal);
 
-      const existingNames = new Set(artistList.map(a => a.name.toLowerCase()));
-      const newSpawned: ArtistItem[] = [];
+    if (signal?.aborted || !isMountedRef.current || relatedNames.length === 0) return;
 
+    const spawned: ArtistItem[] = [];
+    setArtistList((prev) => {
+      const existingNames = new Set(prev.map(a => a.name.toLowerCase()));
       for (const relName of relatedNames) {
         if (!existingNames.has(relName.toLowerCase())) {
-          newSpawned.push({
+          spawned.push({
             id: relName.toLowerCase().replace(/\s+/g, '-'),
             name: relName,
-            image: '',
+            image: artistImageCache.get(relName.trim().toLowerCase()) || '',
             genre: artist.genre,
-            isLoadingImage: true
+            isLoadingImage: !artistImageCache.has(relName.trim().toLowerCase()),
           });
-          existingNames.add(relName.toLowerCase()); // Stops dupes within this same batch!
+          existingNames.add(relName.toLowerCase());
         }
       }
+      if (spawned.length === 0) return prev;
+      const index = prev.findIndex(a => a.id === artist.id);
+      const updated = [...prev];
+      updated.splice(index !== -1 ? index + 1 : updated.length, 0, ...spawned);
+      return updated;
+    });
 
-      if (newSpawned.length > 0) {
-        const index = artistList.findIndex(a => a.id === artist.id);
-        const updated = [...artistList];
-        updated.splice(index !== -1 ? index + 1 : updated.length, 0, ...newSpawned);
-        setArtistList(updated);
-
-        // Fetch real artist photos in background for the spawned artists
-        Promise.all(
-          newSpawned.map(async (spawn) => {
-            const realImg = await fetchRealArtistImage(spawn.name);
-            return { id: spawn.id, image: realImg || '' };
-          })
-        ).then((resolved) => {
-          setArtistList((prev) =>
-            prev.map((item) => {
-              const match = resolved.find((r) => r.id === item.id);
-              return match ? { ...item, image: match.image, isLoadingImage: false } : item;
-            })
-          );
-        });
-      }
-    } else {
-      next.delete(artist.id);
+    const needingImages = spawned.filter((s) => s.isLoadingImage);
+    if (needingImages.length > 0) {
+      Promise.all(
+        needingImages.map(async (spawn) => {
+          const realImg = await fetchRealArtistImage(spawn.name, signal);
+          return { id: spawn.id, image: realImg || '' };
+        })
+      ).then((resolved) => {
+        if (signal?.aborted || !isMountedRef.current) return;
+        const resolvedMap = new Map(resolved.map((r) => [r.id, r.image]));
+        setArtistList((prev) =>
+          prev.map((item) =>
+            resolvedMap.has(item.id)
+              ? { ...item, image: resolvedMap.get(item.id)!, isLoadingImage: false }
+              : item
+          )
+        );
+      });
     }
-
-    setSelectedArtists(next);
   };
 
   const handleSkip = () => {
@@ -285,28 +338,40 @@ export const OnboardingPage: React.FC = () => {
   };
 
   const handleFinish = async () => {
-    if (selectedArtists.size < 3) return;
-    
+    if (selectedArtists.size < 3 || isBuilding) return;
+
     setIsBuilding(true);
 
     try {
       localStorage.setItem('singularity_onboarding_completed', 'true');
+      localStorage.setItem(
+        'singularity_onboarding_prefs',
+        JSON.stringify({
+          languages: selectedLanguages,
+          genres: selectedGenres,
+          artists: Array.from(selectedArtists),
+        })
+      );
       updateSetting('autoSync', false);
 
-      const firstArtistName = artistList.find(a => selectedArtists.has(a.id))?.name || 'The Weeknd';
-      const results = await api.search(`${firstArtistName} top hits`);
+      const firstArtistName = artistList.find(a => selectedArtists.has(a.id))?.name;
+      const genreName = GENRES.find(g => g.id === selectedGenres[0])?.name;
+      const seedQuery = firstArtistName
+        ? `${firstArtistName} top hits`
+        : `${genreName || 'top'} hits`;
+      const results = await api.search(seedQuery);
 
       if (results && results.length > 0) {
         playTrack(results[0], results.slice(0, 20));
       }
     } catch (e) {
       console.error('[Onboarding] Error seeding recommendations:', e);
+    } finally {
+      if (isMountedRef.current) {
+        setIsBuilding(false);
+        navigate('/', { replace: true });
+      }
     }
-
-    setTimeout(() => {
-      setIsBuilding(false);
-      navigate('/', { replace: true });
-    }, 2200);
   };
 
   const currentArtists = searchQuery.trim() ? searchResults : artistList;
@@ -550,10 +615,18 @@ export const OnboardingPage: React.FC = () => {
                       <motion.div
                         layout
                         key={artist.id}
+                        role="button"
+                        tabIndex={0}
                         transition={{ layout: { duration: 0.4, ease: [0.16, 1, 0.3, 1] } }}
                         onClick={() => toggleArtist(artist)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleArtist(artist);
+                          }
+                        }}
                         aria-pressed={isSelected}
-                        className="flex flex-col items-center cursor-pointer group select-none"
+                        className="flex flex-col items-center cursor-pointer group select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-2xl p-1"
                       >
                         {/* Circular Avatar Container */}
                         <div
@@ -567,6 +640,8 @@ export const OnboardingPage: React.FC = () => {
                             <img
                               src={artist.image}
                               alt={artist.name}
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover"
                               onError={(e) => {
                                 e.currentTarget.style.display = 'none';

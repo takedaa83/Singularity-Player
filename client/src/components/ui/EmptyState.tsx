@@ -35,7 +35,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       sx={{
         p: 2,
         borderRadius: '50%',
-        backgroundColor: `${iconColor || tokens.colors.primary}15`,
+        backgroundColor: `color-mix(in srgb, ${iconColor || tokens.colors.primary} 12%, transparent)`,
         mb: 3,
       }}
     >

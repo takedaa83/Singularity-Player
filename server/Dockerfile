@@ -2,7 +2,7 @@
 FROM node:20-slim AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 COPY . .
 RUN npm run build
 
@@ -10,7 +10,7 @@ RUN npm run build
 FROM node:20-slim
 
 # Install system dependencies: python3 (required by yt-dlp), ffmpeg (for audio conversion), and curl/ca-certificates
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     curl \
     ffmpeg \
@@ -21,22 +21,25 @@ WORKDIR /app
 
 # Install only production dependencies
 COPY package*.json ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
-# Copy compiled JavaScript and data assets
+# Copy compiled JavaScript (do not bake user data from ./data into the image)
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/data ./data
 
-# Pre-download the Linux yt-dlp binary to the bin directory to avoid runtime downloads
-RUN mkdir -p bin && \
-    curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && \
-    chmod a+rx bin/yt-dlp
+# Pre-install Linux yt-dlp binary onto PATH so youtubeService detects it without re-downloading
+RUN curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
+    chmod a+rx /usr/local/bin/yt-dlp
 
-# Create dynamic folders for file downloads and custom metadata covers
-RUN mkdir -p uploads/tracks uploads/covers
+# Persistent data directory aligned with server/src/utils/paths.ts and fly.toml mount
+RUN mkdir -p /app/data/uploads/tracks /app/data/uploads/covers /app/data/sync /app/data/lyrics /app/data/tracks_cache
 
 EXPOSE 3001
 ENV PORT=3001
 ENV NODE_ENV=production
+ENV SINGULARITY_DATA_DIR=/app/data
+ENV NODE_OPTIONS=--max-old-space-size=768
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:3001/api/health || exit 1
 
 CMD ["node", "dist/index.js"]

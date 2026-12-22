@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { searchYouTube } from '../services/youtubeService';
+import { fetchWithTimeout } from '../utils/http';
 
 const router = Router();
 
@@ -46,11 +47,16 @@ function getCached(key: string): SpotifyPlaylistPayload | null {
     cache.delete(key);
     return null;
   }
+  // True LRU: refresh insertion order on hit
+  cache.delete(key);
+  cache.set(key, entry);
   return entry.payload;
 }
 
 function setCache(key: string, payload: SpotifyPlaylistPayload) {
-  if (cache.size > 100) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= 100) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey) cache.delete(oldestKey);
   }
@@ -82,6 +88,8 @@ function parseDurationStringToMs(durStr: string): number {
 /**
  * Extract Spotify entity ID and type from URL or URI
  */
+const SPOTIFY_ID_REGEX = /^[A-Za-z0-9]{15,30}$/;
+
 function parseSpotifyUrl(inputUrl: string): { type: 'playlist' | 'album' | 'track'; id: string } | null {
   try {
     const clean = inputUrl.trim();
@@ -90,19 +98,23 @@ function parseSpotifyUrl(inputUrl: string): { type: 'playlist' | 'album' | 'trac
       if (parts.length >= 3) {
         const type = parts[1] as 'playlist' | 'album' | 'track';
         const id = parts[2];
-        if (['playlist', 'album', 'track'].includes(type) && id) {
+        if (['playlist', 'album', 'track'].includes(type) && SPOTIFY_ID_REGEX.test(id)) {
           return { type, id };
         }
       }
+      return null;
     }
 
     const urlObj = new URL(clean.startsWith('http') ? clean : `https://${clean}`);
+    if (urlObj.protocol !== 'https:' && urlObj.protocol !== 'http:') return null;
+    if (urlObj.hostname.toLowerCase() !== 'open.spotify.com') return null;
     const pathnameParts = urlObj.pathname.split('/').filter(Boolean);
-    
-    if (pathnameParts.length >= 2) {
-      const type = pathnameParts[0] as 'playlist' | 'album' | 'track';
-      const id = pathnameParts[1].split('?')[0];
-      if (['playlist', 'album', 'track'].includes(type) && id) {
+    const startIdx = pathnameParts[0]?.startsWith('intl-') ? 1 : 0;
+
+    if (pathnameParts.length >= startIdx + 2) {
+      const type = pathnameParts[startIdx] as 'playlist' | 'album' | 'track';
+      const id = pathnameParts[startIdx + 1].split('?')[0];
+      if (['playlist', 'album', 'track'].includes(type) && SPOTIFY_ID_REGEX.test(id)) {
         return { type, id };
       }
     }
@@ -127,12 +139,12 @@ async function scrapeSpotifyEmbed(type: 'playlist' | 'album' | 'track', id: stri
   console.log(`[Spotify Parser] Fetching embed page: ${embedUrl}`);
 
   try {
-    const response = await fetch(embedUrl, {
+    const response = await fetchWithTimeout(embedUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
         'Accept-Language': 'en-US,en;q=0.9',
       }
-    });
+    }, 10000);
 
     if (!response.ok) {
       throw new Error(`Spotify embed returned status ${response.status}`);

@@ -9,12 +9,9 @@ import {
   RefreshCw, 
   Maximize2, 
   Minimize2, 
-  ZoomIn, 
-  ZoomOut, 
   Play, 
   Pause, 
   Check, 
-  Settings,
   Sparkles,
   Shuffle,
   Repeat,
@@ -25,20 +22,19 @@ import {
   MoreHorizontal,
   SkipForward,
   SkipBack,
-  MessageSquare
+  MessageSquare,
+  Share2
 } from 'lucide-react';
+import { LyricQuoteCardModal } from './LyricQuoteCardModal';
 import { motion, AnimatePresence } from 'framer-motion';
-import { gsap } from 'gsap';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useLibraryDB } from '../../hooks/useLibraryDB';
 import { usePlaybackTime } from '../../hooks/usePlaybackTime';
 import { useAudioEngine, timeStore } from '../../hooks/useAudioEngine';
-import { tokens } from '../../theme/muiTheme';
 import { api } from '../../utils/api';
-import { Box, IconButton, Tooltip, Typography } from '@mui/material';
+import { IconButton, Typography } from '@mui/material';
 import { parseTTML } from '../../utils/ttmlParser';
 import { romanizeText, hasCjkCharacters } from '../../utils/romanization';
-import { Languages, Globe2 } from 'lucide-react';
 
 interface LyricsPanelProps {
   onClose: () => void;
@@ -69,12 +65,35 @@ interface SyncLine {
   time: number | null;
 }
 
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+function splitGraphemes(text: string): string[] {
+  if (!text) return [];
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(text), (s) => s.segment);
+  }
+  return Array.from(text);
+}
+
 interface WordCache {
   el: HTMLElement;
   start: number;
   end: number;
-  effectiveEnd: number;
+  charIdx: number;
+  charCount: number;
+  visualP: number;
+  visualLift: number;
+  visualScale: number;
+  visualGlow: number;
   state: 'pending' | 'active' | 'completed';
+}
+
+function smootherstep(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
 function extractColorsFromImage(url: string): Promise<string[]> {
@@ -190,6 +209,85 @@ function computeVocalPresence(
   return Math.min(1, fundRms * 0.35 + formRms * 0.75);
 }
 
+function estimateWordsForLine(text: string, lineStartMs: number, lineEndMs: number): WordInfo[] {
+  const wordsArray = segmentText(text);
+  if (wordsArray.length === 0) return [];
+  const totalChars = text.replace(/\s+/g, '').length || 1;
+  const lineDuration = Math.max(400, lineEndMs - lineStartMs);
+
+  const rawCharsPerSec = totalChars / (lineDuration / 1000 || 1);
+  let msPerChar = 35;
+  let msPerWord = 200;
+
+  if (rawCharsPerSec > 12) {
+    msPerChar = 18;
+    msPerWord = 110;
+  } else if (rawCharsPerSec > 8) {
+    msPerChar = 24;
+    msPerWord = 150;
+  } else if (rawCharsPerSec < 4) {
+    msPerChar = 48;
+    msPerWord = 280;
+  }
+
+  const vocalDuration = wordsArray.length * msPerWord + totalChars * msPerChar;
+  const minSingingFloor = Math.min(lineDuration, wordsArray.length * 160);
+  const estimatedSingingDuration = Math.min(
+    lineDuration,
+    Math.max(minSingingFloor, vocalDuration)
+  );
+
+  let baseWeight = 160;
+  let charWeight = 38;
+  if (rawCharsPerSec > 12) {
+    baseWeight = 220;
+    charWeight = 10;
+  } else if (rawCharsPerSec > 8) {
+    baseWeight = 190;
+    charWeight = 22;
+  } else if (rawCharsPerSec < 4) {
+    baseWeight = 110;
+    charWeight = 55;
+  }
+
+  const wordWeights = wordsArray.map((w) => {
+    const isLatin = /[a-z]/i.test(w);
+    const vowelCount = isLatin
+      ? (w.match(/[aeiouáéíóúàèìòùâêîôûäëïöü]/gi) || []).length
+      : 0;
+    const diphthongs = isLatin
+      ? (w.match(/(ai|ay|ea|ee|ei|ey|oa|oe|oi|oo|ou|ow|au|aw|ie|ui)/gi) || []).length
+      : 0;
+    const consonantClusters = isLatin
+      ? (w.match(/[^aeiouáéíóúàèìòùâêîôûäëïöü\s]{2,}/gi) || []).length
+      : 0;
+
+    let punctuationBonus = 0;
+    if (/[,;:]$/.test(w)) punctuationBonus += 110;
+    if (/[.!?—…]$/.test(w)) punctuationBonus += 220;
+
+    return Math.max(
+      100,
+      baseWeight + vowelCount * 60 + diphthongs * 80 + w.length * charWeight - consonantClusters * 12 + punctuationBonus
+    );
+  });
+  const totalWeight = wordWeights.reduce((sum, w) => sum + w, 0) || 1;
+
+  let runningTime = lineStartMs;
+  const words: WordInfo[] = [];
+  for (let j = 0; j < wordsArray.length; j++) {
+    const wordDuration = (wordWeights[j] / totalWeight) * estimatedSingingDuration;
+    const wordEnd = runningTime + wordDuration;
+    words.push({
+      word: wordsArray[j],
+      start: runningTime,
+      end: wordEnd,
+    });
+    runningTime = wordEnd;
+  }
+  return words;
+}
+
 function parseLRC(lrc: string, estimateWordSync: boolean): LrcLine[] {
   if (!lrc) return [];
   const trimmed = lrc.trim();
@@ -198,10 +296,23 @@ function parseLRC(lrc: string, estimateWordSync: boolean): LrcLine[] {
   if (trimmed.includes('<tt') || (trimmed.includes('<p ') && (trimmed.includes('begin=') || trimmed.includes('<span')))) {
     const ttmlResult = parseTTML(trimmed);
     if (ttmlResult && ttmlResult.lines.length > 0) {
-      return ttmlResult.lines.map((l) => ({
-        ...l,
-        romanization: hasCjkCharacters(l.text) ? romanizeText(l.text) : undefined
-      }));
+      return ttmlResult.lines.map((l, idx, arr) => {
+        const startMs = l.time * 1000;
+        const nextLineStartMs = arr[idx + 1] ? arr[idx + 1].time * 1000 : startMs + 5000;
+        const endMs = l.endTime && l.endTime * 1000 > startMs ? l.endTime * 1000 : nextLineStartMs;
+        const hasNativeWords = Array.isArray(l.words) && l.words.length > 0;
+        const words = hasNativeWords
+          ? l.words
+          : estimateWordSync
+            ? estimateWordsForLine(l.text, startMs, endMs)
+            : undefined;
+        return {
+          ...l,
+          endTime: endMs / 1000,
+          words,
+          romanization: hasCjkCharacters(l.text) ? romanizeText(l.text) : undefined,
+        };
+      });
     }
   }
 
@@ -331,95 +442,22 @@ function parseLRC(lrc: string, estimateWordSync: boolean): LrcLine[] {
     }
 
     if (estimateWordSync) {
-        const wordsArray = segmentText(curr.content);
-        const totalChars = curr.content.replace(/\s+/g, '').length || 1;
-        const lineDuration = nextLineTime - curr.lineTime;
-        
-        // Calculate dynamic vocal speed per character and word based on characters per second
-        const rawCharsPerSec = totalChars / (lineDuration / 1000 || 1);
-        let msPerChar = 35;
-        let msPerWord = 200;
-
-        if (rawCharsPerSec > 12) {
-          // Super fast (e.g. rapid rap/singing)
-          msPerChar = 18;
-          msPerWord = 110;
-        } else if (rawCharsPerSec > 8) {
-          // Fast (e.g. upbeat pop/rock)
-          msPerChar = 24;
-          msPerWord = 150;
-        } else if (rawCharsPerSec < 4) {
-          // Very slow / drawn out vocals
-          msPerChar = 48;
-          msPerWord = 280;
-        }
-
-        const vocalDuration = wordsArray.length * msPerWord + totalChars * msPerChar;
-        const minSingingFloor = Math.min(lineDuration, wordsArray.length * 160);
-        const estimatedSingingDuration = Math.min(
-          lineDuration,
-          Math.max(minSingingFloor, vocalDuration)
-        );
-        
-        // Adjust timing weights depending on characters-per-second density
-        let baseWeight = 160;
-        let charWeight = 38;
-        
-        if (rawCharsPerSec > 12) {
-          baseWeight = 220;
-          charWeight = 10;
-        } else if (rawCharsPerSec > 8) {
-          baseWeight = 190;
-          charWeight = 22;
-        } else if (rawCharsPerSec < 4) {
-          baseWeight = 110;
-          charWeight = 55;
-        }
-        
-        const wordWeights = wordsArray.map(w => {
-          const vowelCount = (w.match(/[aeiouáéíóúàèìòùâêîôûäëïöü]/gi) || []).length;
-          const diphthongs = (w.match(/(ai|ay|ea|ee|ei|ey|oa|oe|oi|oo|ou|ow|au|aw|ie|ui)/gi) || []).length;
-          const consonantClusters = (w.match(/[^aeiouáéíóúàèìòùâêîôûäëïöü\s]{2,}/gi) || []).length;
-          
-          // Punctuation cadence bonuses for natural human pauses
-          let punctuationBonus = 0;
-          if (/[,;:]$/.test(w)) punctuationBonus += 110;
-          if (/[.!?—…]$/.test(w)) punctuationBonus += 220;
-
-          return baseWeight + vowelCount * 60 + diphthongs * 80 + w.length * charWeight - consonantClusters * 12 + punctuationBonus;
-        });
-        const totalWeight = wordWeights.reduce((sum, w) => sum + w, 0) || 1;
-        
-        let runningTime = curr.lineTime;
-        const words: WordInfo[] = [];
-
-        for (let j = 0; j < wordsArray.length; j++) {
-          const word = wordsArray[j];
-          const weight = wordWeights[j];
-          const wordDuration = (weight / totalWeight) * estimatedSingingDuration;
-          const wordEnd = runningTime + wordDuration;
-          
-          words.push({
-            word,
-            start: runningTime,
-            end: wordEnd
-          });
-          runningTime = wordEnd;
-        }
-
-        lines.push({
-          time: curr.lineTime / 1000,
-          text: curr.content,
-          words
-        });
-      } else {
-        lines.push({
-          time: curr.lineTime / 1000,
-          text: curr.content,
-          words: undefined
-        });
-      }
+      const words = estimateWordsForLine(curr.content, curr.lineTime, nextLineTime);
+      lines.push({
+        time: curr.lineTime / 1000,
+        endTime: nextLineTime / 1000,
+        text: curr.content,
+        words,
+      });
+    } else {
+      lines.push({
+        time: curr.lineTime / 1000,
+        endTime: nextLineTime / 1000,
+        text: curr.content,
+        words: undefined,
+      });
     }
+  }
 
   return lines;
 }
@@ -673,9 +711,9 @@ const LyricsPlayerControls: React.FC<LyricsPlayerControlsProps> = ({
         <button
           onClick={() => setWordHighlightEnabled(prev => !prev)}
           className="px-4 py-2 rounded-full bg-white/5 border border-white/10 text-neutral-300 hover:text-white hover:bg-white/10 text-xs font-semibold tracking-wide transition-all active:scale-95 shadow-md"
-          title="Toggle between word-by-word and line-by-line highlights"
+          title="Toggle between character-by-character and line-by-line highlights"
         >
-          {wordHighlightEnabled ? 'Highlighting: Word-by-Word' : 'Highlighting: Line-by-Line'}
+          {wordHighlightEnabled ? 'Highlighting: Character-by-Character' : 'Highlighting: Line-by-Line'}
         </button>
       </div>
     </div>
@@ -713,27 +751,59 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     return localStorage.getItem('lyrics_show_translation') === 'true';
   });
   const [syncOffset, setSyncOffset] = useState(() => {
-    const stored = localStorage.getItem('lyrics_sync_offset');
-    if (stored) return parseInt(stored, 10);
-    const measured = usePlayerStore.getState().measuredAudioLatency;
-    return measured > 0 ? measured : 80;
+    const stored = localStorage.getItem('lyrics_sync_offset_v2');
+    if (stored !== null) {
+      const parsed = parseInt(stored, 10);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
   });
   const [estimateWordSync, setEstimateWordSync] = useState(() => {
-    return localStorage.getItem('lyrics_estimate_word_sync') === 'true'; // default to false (line-by-line is 100% accurate for standard LRC)
+    return localStorage.getItem('lyrics_estimate_word_sync') === 'true';
   });
 
-  const measuredAudioLatency = usePlayerStore(state => state.measuredAudioLatency);
-
+  // Load per-track sync offset when track changes (defaults to 0ms, no artificial bias)
   useEffect(() => {
-    localStorage.setItem('lyrics_sync_offset', syncOffset.toString());
-  }, [syncOffset]);
-
-  useEffect(() => {
-    const stored = localStorage.getItem('lyrics_sync_offset');
-    if (!stored && measuredAudioLatency > 0) {
-      setSyncOffset(measuredAudioLatency);
+    if (!currentTrack?.id) return;
+    const perTrack = localStorage.getItem(`lyrics_sync_offset:${currentTrack.id}`);
+    if (perTrack !== null) {
+      const parsed = parseInt(perTrack, 10);
+      if (Number.isFinite(parsed)) {
+        setSyncOffset(parsed);
+        return;
+      }
     }
-  }, [measuredAudioLatency]);
+    const globalStored = localStorage.getItem('lyrics_sync_offset_v2');
+    if (globalStored !== null) {
+      const parsed = parseInt(globalStored, 10);
+      if (Number.isFinite(parsed)) {
+        setSyncOffset(parsed);
+        return;
+      }
+    }
+    setSyncOffset(0);
+  }, [currentTrack?.id]);
+
+  const adjustSyncOffset = (deltaMs: number) => {
+    setSyncOffset((prev) => {
+      const next = Math.max(-10000, Math.min(10000, prev + deltaMs));
+      if (currentTrack?.id) {
+        localStorage.setItem(`lyrics_sync_offset:${currentTrack.id}`, String(next));
+      } else {
+        localStorage.setItem('lyrics_sync_offset_v2', String(next));
+      }
+      return next;
+    });
+  };
+
+  const resetSyncOffset = () => {
+    setSyncOffset(0);
+    if (currentTrack?.id) {
+      localStorage.removeItem(`lyrics_sync_offset:${currentTrack.id}`);
+    } else {
+      localStorage.setItem('lyrics_sync_offset_v2', '0');
+    }
+  };
 
   useEffect(() => {
     localStorage.setItem('lyrics_estimate_word_sync', estimateWordSync.toString());
@@ -762,7 +832,13 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
   const [hasLyrics, setHasLyrics] = useState(false);
   const [fetchError, setFetchError] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showQuoteCard, setShowQuoteCard] = useState(false);
   const [fontSize, setFontSize] = useState(26); // px
+
+  const quoteLines = useMemo(() => {
+    if (syncedLines.length > 0) return syncedLines.map((l) => l.text);
+    return plainLyrics.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  }, [syncedLines, plainLyrics]);
 
   // Body class to hide player bar when fullscreen lyrics are open
   useEffect(() => {
@@ -776,51 +852,41 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     };
   }, [isFullscreen]);
 
-  // Fetch iTunes high quality cover art
+  // Fetch iTunes high quality cover art (cancelled on track change; does not mutate global currentTrack)
+  const [fallbackCoverUrl, setFallbackCoverUrl] = useState<string | null>(null);
   useEffect(() => {
-    if (!currentTrack) return;
-    
+    setFallbackCoverUrl(null);
+    if (!currentTrack?.id) return;
     if (currentTrack.coverArtUrl && currentTrack.coverArtUrl.includes('800x800bb.jpg')) {
       return;
     }
-    
+    let cancelled = false;
     fetchiTunesCover(currentTrack.title, currentTrack.artist).then((url) => {
-      if (url) {
-        usePlayerStore.setState((state) => {
-          if (state.currentTrack && state.currentTrack.id === currentTrack.id) {
-            return {
-              currentTrack: {
-                ...state.currentTrack,
-                coverArtUrl: url
-              }
-            };
-          }
-          return {};
-        });
-      }
-    });
-  }, [currentTrack?.id]);
+      if (!cancelled && url) setFallbackCoverUrl(url);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.album, currentTrack?.duration]);
 
-  // Real-time album cover ambient colors state
+  // Real-time album cover ambient colors state (only computed in fullscreen when no cover art is rendered)
   const [ambientColors, setAmbientColors] = useState<string[]>([
     'rgb(30, 30, 35)',
     'rgb(15, 15, 20)',
     'rgb(5, 5, 5)'
   ]);
 
-  // Dynamic ambient color extractor
   useEffect(() => {
-    if (currentTrack?.coverArtUrl) {
-      const fullUrl = api.coverUrl(currentTrack.coverArtUrl)!;
-      const proxyUrl = `${api.baseUrl}/api/proxy-image?url=${encodeURIComponent(fullUrl)}`;
-      
-      extractColorsFromImage(proxyUrl).then(colors => {
-        if (colors && colors.length >= 3) {
-          setAmbientColors(colors);
-        }
-      });
-    }
-  }, [currentTrack?.coverArtUrl]);
+    if (!isFullscreen || !currentTrack?.coverArtUrl) return;
+    let cancelled = false;
+    const fullUrl = api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId);
+    if (!fullUrl) return;
+    const proxyUrl = `${api.baseUrl}/api/proxy-image?url=${encodeURIComponent(fullUrl)}`;
+    extractColorsFromImage(proxyUrl).then((colors) => {
+      if (!cancelled && colors && colors.length >= 3) {
+        setAmbientColors(colors);
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isFullscreen, currentTrack?.coverArtUrl, currentTrack?.videoId]);
 
   const handleFavToggle = async () => {
     if (currentTrack) {
@@ -849,73 +915,37 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
   const syncActiveLineRef = useRef<HTMLDivElement>(null);
   
   const wordCacheRef = useRef<WordCache[]>([]);
+  const attemptedCacheLineRef = useRef<number>(-1);
   const analyserBufferRef = useRef<Uint8Array | null>(null);
   
   const lastTrackIdRef = useRef<string | null>(null);
-
-  // Animated ambient pulsing background refs
-  const ambientContainerRef = useRef<HTMLDivElement>(null);
-  const backdropRef = useRef<HTMLDivElement>(null);
-  const blob1Ref = useRef<HTMLDivElement>(null);
-  const blob2Ref = useRef<HTMLDivElement>(null);
-  const blob3Ref = useRef<HTMLDivElement>(null);
-  const smoothedBassRef = useRef(0);
   const wordEnergyRef = useRef(0);
 
   // Throttled active line index state (updated from RAF loop only on change)
   const [activeLineIndex, setActiveLineIndex] = useState(-1);
   const activeLineIndexRef = useRef(-1);
 
-  // Time tracking refs for RAF loop
-  const lastTimeRef = useRef(0);
-  const lastPerfRef = useRef(performance.now());
   const maxTimeMsRef = useRef(0);
   const lastTimeMsRef = useRef(0);
   const lastTrackIdForMonotonicRef = useRef<string | null>(null);
 
-  // Center active line using GSAP smooth scroll in side panel
+  // Center active line using native smooth scrolling in side panel
   useEffect(() => {
-    if (!isFullscreen && !isSyncMode && lyricsContainerRef.current) {
+    if (!isFullscreen && !isSyncMode && lyricsContainerRef.current && activeLineRef.current) {
       const container = lyricsContainerRef.current;
-      const activeLine = container.querySelector('.lyrics-line.active') as HTMLElement;
-      
-      if (activeLine) {
-        const containerHeight = container.clientHeight;
-        const lineTop = activeLine.offsetTop;
-        const lineHeight = activeLine.clientHeight;
-        const scrollTarget = lineTop - containerHeight / 2 + lineHeight / 2;
-        
-        gsap.to(container, {
-          scrollTop: Math.max(0, scrollTarget),
-          duration: 0.35,
-          ease: 'power3.out',
-          overwrite: 'auto'
-        });
-      }
+      const activeLine = activeLineRef.current;
+      const scrollTarget = activeLine.offsetTop - container.clientHeight / 2 + activeLine.clientHeight / 2;
+      container.scrollTo({ top: Math.max(0, scrollTarget), behavior: 'smooth' });
     }
   }, [activeLineIndex, isFullscreen, isSyncMode]);
 
-  // Center active line using GSAP smooth scroll in fullscreen mode
+  // Center active line using native smooth scrolling in fullscreen mode
   useEffect(() => {
-    if (isFullscreen && !isSyncMode && fullLyricsContainerRef.current) {
+    if (isFullscreen && !isSyncMode && fullLyricsContainerRef.current && activeFullLineRef.current) {
       const container = fullLyricsContainerRef.current;
-      const activeLine = container.querySelector('.lyrics-line.active-line') as HTMLElement;
-      
-      if (activeLine) {
-        const containerHeight = container.clientHeight;
-        const lineTop = activeLine.offsetTop;
-        const lineHeight = activeLine.clientHeight;
-        
-        // Centering calculation
-        const scrollTarget = lineTop - containerHeight / 2 + lineHeight / 2;
-        
-        gsap.to(container, {
-          scrollTop: Math.max(0, scrollTarget),
-          duration: 0.75,
-          ease: 'power3.out',
-          overwrite: 'auto'
-        });
-      }
+      const activeLine = activeFullLineRef.current;
+      const scrollTarget = activeLine.offsetTop - container.clientHeight / 2 + activeLine.clientHeight / 2;
+      container.scrollTo({ top: Math.max(0, scrollTarget), behavior: 'smooth' });
     }
   }, [activeLineIndex, isFullscreen, isSyncMode]);
 
@@ -936,92 +966,168 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     }
   }, [syncIndex, isSyncMode]);
 
-  // Word highlighting and active line calculation loop driven by requestAnimationFrame
+  // Word highlighting and active line loop — suspends when paused, hidden, editing, or in sync mode
   useEffect(() => {
-    let rafId: number;
+    if (!isPlaying || isEditing || isSyncMode || syncedLines.length === 0) {
+      return;
+    }
 
-    const tick = () => {
-      // Skip expensive DOM work when tab is hidden — saves significant CPU in background
-      if (document.hidden) {
-        rafId = requestAnimationFrame(tick);
+    let rafId: number | null = null;
+    let lastFrameNow = performance.now();
+    let smoothTimeMs = timeStore.getCurrentTime() * 1000 + syncOffset;
+    // Reset monotonic locks whenever syncOffset or active track re-runs the loop so nudges apply immediately
+    maxTimeMsRef.current = smoothTimeMs;
+    lastTimeMsRef.current = smoothTimeMs;
+    const activeTrackId = currentTrack?.id || null;
+    // Always re-bind DOM character spans when syncedLines, fullscreen, or highlight mode changes
+    attemptedCacheLineRef.current = -1;
+
+    const getActiveContainer = () =>
+      isFullscreen ? fullLyricsContainerRef.current : lyricsContainerRef.current;
+
+    const resetCharEl = (el: HTMLElement) => {
+      el.style.setProperty('--char-lift', '0px');
+      el.style.setProperty('--char-scale', '1');
+      el.style.setProperty('--char-alpha', '1');
+      el.style.setProperty('--char-glow', '0px');
+      el.style.setProperty('--char-glow-alpha', '0');
+      el.style.setProperty('--char-halo-alpha', '0');
+    };
+
+    const cacheCharsForLine = (lineIdx: number) => {
+      const container = getActiveContainer();
+      const newActiveLine = syncedLines[lineIdx];
+      const lineEl = container?.querySelector(`[data-line-index="${lineIdx}"]`) || null;
+      if (!wordHighlightEnabled || !lineEl || !newActiveLine?.words || newActiveLine.words.length === 0) {
+        attemptedCacheLineRef.current = wordHighlightEnabled ? -1 : lineIdx;
+        wordCacheRef.current = [];
         return;
       }
 
-      const rawTime = timeStore.getCurrentTime();
-      const stampedAt = timeStore.getStampedAt();
-      const msSinceRead = performance.now() - stampedAt;
+      const charEls = Array.from(
+        lineEl.querySelectorAll('.karaoke-word-group .karaoke-char')
+      ) as HTMLElement[];
 
-      // Interpolate forward from the exact moment currentTime was sampled
-      let timeMs =
-        rawTime * 1000
-        + (isPlaying && !isBuffering ? msSinceRead * playbackSpeed : 0)
-        + syncOffset;
-
-      // Force drift correction if interpolation drifts from actual time by more than 100ms
-      const targetTimeMs = rawTime * 1000 + syncOffset;
-      if (isPlaying && !isBuffering) {
-        const drift = Math.abs(timeMs - targetTimeMs);
-        if (drift > 100) {
-          timeMs = targetTimeMs; // Force snap to actual time + offset
-        }
-      }
-
-      // Monotonic filter to prevent backward jitter during active playback
-      if (currentTrack?.id !== lastTrackIdForMonotonicRef.current) {
-        lastTrackIdForMonotonicRef.current = currentTrack?.id || null;
-        maxTimeMsRef.current = 0;
-        lastTimeMsRef.current = 0;
-      }
-
-      const isSeeking = Math.abs(timeMs - lastTimeMsRef.current) > 1000 || timeMs < lastTimeMsRef.current - 300;
-      if (isSeeking || !isPlaying) {
-        maxTimeMsRef.current = timeMs;
-        // Re-evaluate word cache on backward seeks within active line
-        if (isSeeking) {
-          wordCacheRef.current.forEach(w => {
-            if (w.el && w.el.style) {
-              w.state = 'pending';
-              w.el.classList.remove('completed', 'active');
-              w.el.style.setProperty('--word-progress', '0%');
-              w.el.style.setProperty('--word-energy', '0');
-            }
+      // Build expected flattened character metadata using the exact same grapheme splitter as JSX
+      const meta: { start: number; end: number; charIdx: number; charCount: number }[] = [];
+      for (const w of newActiveLine.words) {
+        const chars = splitGraphemes(w.word);
+        for (let ci = 0; ci < chars.length; ci++) {
+          meta.push({
+            start: w.start,
+            end: w.end,
+            charIdx: ci,
+            charCount: chars.length,
           });
         }
+      }
+
+      // React may not have committed the new active line's character spans yet on the exact frame
+      // setActiveLineIndex fires; leave attemptedCacheLineRef stale so the next frame binds immediately.
+      if (charEls.length === 0 || charEls.length !== meta.length) {
+        attemptedCacheLineRef.current = -1;
+        wordCacheRef.current = [];
+        return;
+      }
+
+      attemptedCacheLineRef.current = lineIdx;
+      for (const el of charEls) {
+        el.classList.remove('completed', 'active');
+        resetCharEl(el);
+      }
+
+      wordCacheRef.current = meta
+        .map((m, i) => ({
+          el: charEls[i],
+          start: m.start,
+          end: m.end,
+          charIdx: m.charIdx,
+          charCount: m.charCount,
+          visualP: 0,
+          visualLift: 0,
+          visualScale: 1,
+          visualGlow: 0,
+          state: 'pending' as const,
+        }))
+        .filter((item) => Boolean(item.el && item.el.style));
+    };
+
+    const tick = (now: number) => {
+      rafId = null;
+      if (document.hidden) return;
+
+      // Clamp dt (handles tab resume gracefully without teleporting springs)
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameNow) / 1000));
+      lastFrameNow = now;
+
+      const rawTime = timeStore.getCurrentTime();
+      const stampedAt = timeStore.getStampedAt();
+      const msSinceRead = now - stampedAt;
+      const measuredTimeMs =
+        rawTime * 1000 + (!isBuffering ? Math.min(120, msSinceRead) * playbackSpeed : 0) + syncOffset;
+
+      if (activeTrackId !== lastTrackIdForMonotonicRef.current) {
+        lastTrackIdForMonotonicRef.current = activeTrackId;
+        maxTimeMsRef.current = 0;
+        lastTimeMsRef.current = 0;
+        smoothTimeMs = measuredTimeMs;
+        attemptedCacheLineRef.current = -1;
+      }
+
+      // Smooth phase-locked clock eliminates jitter from coarse audio.currentTime updates
+      const drift = measuredTimeMs - smoothTimeMs;
+      const isSeeking = Math.abs(drift) > 450 || measuredTimeMs < lastTimeMsRef.current - 200;
+      if (isSeeking) {
+        smoothTimeMs = measuredTimeMs;
+        maxTimeMsRef.current = measuredTimeMs;
+        wordCacheRef.current.forEach((c) => {
+          if (c.el && c.el.style) {
+            c.visualP = 0;
+            c.visualLift = 0;
+            c.visualScale = 1;
+            c.visualGlow = 0;
+            c.state = 'pending';
+            c.el.classList.remove('completed', 'active');
+            resetCharEl(c.el);
+          }
+        });
       } else {
-        if (timeMs < maxTimeMsRef.current) {
-          timeMs = maxTimeMsRef.current;
+        if (!isBuffering) {
+          smoothTimeMs += dt * 1000 * playbackSpeed;
+        }
+        // Gently pull smooth clock toward real playback time (no sudden clamps or snaps)
+        smoothTimeMs += (measuredTimeMs - smoothTimeMs) * Math.min(1, dt * 6);
+        if (smoothTimeMs < maxTimeMsRef.current) {
+          smoothTimeMs = maxTimeMsRef.current;
         } else {
-          maxTimeMsRef.current = timeMs;
+          maxTimeMsRef.current = smoothTimeMs;
         }
       }
-      lastTimeMsRef.current = timeMs;
+      const timeMs = smoothTimeMs;
+      lastTimeMsRef.current = measuredTimeMs;
 
-      // ── Audio analysis & vocal presence detection ──
       const analyser = getAnalyser();
       let vocalPresence = 0;
-      let dataArray: Uint8Array | null = null;
-      if (analyser && isPlaying) {
+      if (analyser) {
         if (!analyserBufferRef.current || analyserBufferRef.current.length !== analyser.frequencyBinCount) {
           analyserBufferRef.current = new Uint8Array(analyser.frequencyBinCount);
         }
-        dataArray = analyserBufferRef.current;
-        analyser.getByteFrequencyData(dataArray as any);
-        
+        analyser.getByteFrequencyData(analyserBufferRef.current as any);
         vocalPresence = computeVocalPresence(
-          dataArray,
-          48000,
+          analyserBufferRef.current,
+          analyser.context?.sampleRate || 48000,
           analyser.fftSize
         );
       }
-      
-      wordEnergyRef.current = wordEnergyRef.current * 0.5 + vocalPresence * 0.5;
+      // Heavy low-pass smoothing prevents beat spikes from twitching characters
+      wordEnergyRef.current = wordEnergyRef.current * 0.94 + vocalPresence * 0.06;
 
-      // 1. Update active line index (Binary Search for O(log N) efficiency)
+      // Binary search for active line index
       let newActiveIdx = -1;
       let low = 0;
       let high = syncedLines.length - 1;
       while (low <= high) {
-        const mid = Math.floor((low + high) / 2);
+        const mid = (low + high) >> 1;
         if (syncedLines[mid].time * 1000 <= timeMs) {
           newActiveIdx = mid;
           low = mid + 1;
@@ -1033,241 +1139,141 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
       if (newActiveIdx !== activeLineIndexRef.current) {
         activeLineIndexRef.current = newActiveIdx;
         setActiveLineIndex(newActiveIdx);
-
-        // Bulk DOM updates for all lyric lines (handles seeking and instant snapping)
-        const allLines = document.querySelectorAll('.lyrics-line[data-line-index]');
-        allLines.forEach(el => {
-          if (!el) return;
-          const lineIdx = parseInt(el.getAttribute('data-line-index') || '-1', 10);
-          if (lineIdx < newActiveIdx) {
-            el.classList.add('completed');
-            el.classList.remove('active', 'active-line');
-            
-            const words = el.querySelectorAll('.karaoke-word');
-            words.forEach(w => {
-              const htmlW = w as HTMLElement;
-              if (htmlW && htmlW.style) {
-                htmlW.classList.add('completed');
-                htmlW.classList.remove('active');
-                htmlW.style.setProperty('--word-progress', '100%');
-                htmlW.style.setProperty('--word-energy', '0');
-              }
-            });
-          } else if (lineIdx > newActiveIdx) {
-            el.classList.remove('completed', 'active', 'active-line');
-            
-            const words = el.querySelectorAll('.karaoke-word');
-            words.forEach(w => {
-              const htmlW = w as HTMLElement;
-              if (htmlW && htmlW.style) {
-                htmlW.classList.remove('completed', 'active');
-                htmlW.style.setProperty('--word-progress', '0%');
-                htmlW.style.setProperty('--word-energy', '0');
-              }
-            });
-          } else if (lineIdx === newActiveIdx) {
-            el.classList.add('active', 'active-line');
-            el.classList.remove('completed');
-            
-            const words = el.querySelectorAll('.karaoke-word');
-            words.forEach(w => {
-              const htmlW = w as HTMLElement;
-              if (htmlW && htmlW.style) {
-                htmlW.classList.remove('completed', 'active');
-                htmlW.style.setProperty('--word-progress', '0%');
-                htmlW.style.setProperty('--word-energy', '0');
-              }
-            });
-          }
-        });
-
-        // Pre-cache word timing data from React state with strict element verification
-        const newActiveLine = syncedLines[newActiveIdx];
-        const lineEl = document.querySelector(`.lyrics-line.active-line`) || document.querySelector(`[data-line-index="${newActiveIdx}"]`);
-        if (lineEl && newActiveLine?.words) {
-          const wordEls = Array.from(lineEl.querySelectorAll('.karaoke-word')) as HTMLElement[];
-          wordEls.forEach(w => {
-            if (w && w.style) {
-              w.classList.remove('completed', 'active');
-              w.style.setProperty('--word-progress', '0%');
-              w.style.setProperty('--word-energy', '0');
-            }
-          });
-          wordCacheRef.current = newActiveLine.words
-            .map((w, i) => ({
-              el: wordEls[i],
-              start: w.start,
-              end: w.end,
-              effectiveEnd: w.end,
-              state: 'pending' as const,
-            }))
-            .filter((item): item is { el: HTMLElement; start: number; end: number; effectiveEnd: number; state: 'pending' } => Boolean(item.el && item.el.style));
-        } else {
-          wordCacheRef.current = [];
-        }
+        cacheCharsForLine(newActiveIdx);
+      } else if (newActiveIdx !== -1 && attemptedCacheLineRef.current !== newActiveIdx) {
+        cacheCharsForLine(newActiveIdx);
       }
 
-      // 2. Animate the active line's words only (frame-perfect progressive highlights without O(N) DOM search overhead)
-      if (wordCacheRef.current.length === 0 && newActiveIdx !== -1) {
-        const newActiveLine = syncedLines[newActiveIdx];
-        const lineEl = document.querySelector(`.lyrics-line.active-line`) || document.querySelector(`[data-line-index="${newActiveIdx}"]`);
-        if (lineEl && newActiveLine?.words) {
-          const wordEls = Array.from(lineEl.querySelectorAll('.karaoke-word')) as HTMLElement[];
-          wordEls.forEach(w => {
-            if (w && w.style) {
-              w.classList.remove('completed', 'active');
-              w.style.setProperty('--word-progress', '0%');
-              w.style.setProperty('--word-energy', '0');
-            }
-          });
-          wordCacheRef.current = newActiveLine.words
-            .map((w, i) => ({
-              el: wordEls[i],
-              start: w.start,
-              end: w.end,
-              effectiveEnd: w.end,
-              state: 'pending' as const,
-            }))
-            .filter((item): item is { el: HTMLElement; start: number; end: number; effectiveEnd: number; state: 'pending' } => Boolean(item.el && item.el.style));
-        }
-      }
+      // Frame-rate-independent exponential damping factors (velvet silk feel at 60/120/144Hz)
+      // WAVE_LEAD_MS (≈ 1000 / DAMP_RATE) cancels the low-pass filter's perceptual group delay
+      // so each character crosses 50% brightness right on the vocal syllable.
+      const DAMP_RATE = 10.5;
+      const WAVE_LEAD_MS = 1000 / DAMP_RATE;
+      const pLerp = 1 - Math.exp(-dt * DAMP_RATE);
+      const riseLerp = 1 - Math.exp(-dt * 8.0);
+      const settleLerp = 1 - Math.exp(-dt * 4.2);
+      const energyBoost = Math.min(0.6, wordEnergyRef.current * 0.6);
 
-      // ── Per-word loop (guaranteed null-safe) ──
       for (let i = 0; i < wordCacheRef.current.length; i++) {
-        const word = wordCacheRef.current[i];
-        if (!word || !word.el || !word.el.style) continue;
-        const nextWord = i < wordCacheRef.current.length - 1 ? wordCacheRef.current[i + 1] : null;
+        const ch = wordCacheRef.current[i];
+        if (!ch || !ch.el || !ch.el.style) continue;
 
-        // ── Not reached yet ──
-        if (timeMs < word.start) {
-          word.effectiveEnd = word.end; // reset on seek-back
-          if (word.state !== 'pending') {
-            word.el.style.setProperty('--word-progress', '0%');
-            word.el.style.setProperty('--word-energy', '0');
-            word.el.classList.remove('active', 'completed');
-            word.state = 'pending';
+        let targetP = 0;
+        const leadTimeMs = timeMs + WAVE_LEAD_MS;
+        if (timeMs >= ch.end) {
+          targetP = 1;
+        } else if (leadTimeMs > ch.start) {
+          const duration = Math.max(1, ch.end - ch.start);
+          const waveWordP = (leadTimeMs - ch.start) / duration;
+          // Center wave precisely on each grapheme slice (charIdx + 0.5) / charCount
+          const span = ch.charCount <= 1 ? 1.0 : Math.max(1.8, Math.min(3.0, ch.charCount * 0.55));
+          const spread = ch.charCount <= 1 ? 1.0 : ch.charCount;
+          const center = ch.charIdx + 0.5;
+          const rawCharP = (waveWordP * spread - (center - span * 0.5)) / span;
+          targetP = smootherstep(rawCharP);
+        }
+
+        // Smoothly glide visual brightness, lift, scale, and glow (NEVER snap at word.end)
+        ch.visualP += (targetP - ch.visualP) * pLerp;
+        const wave = Math.sin(Math.max(0, Math.min(1, ch.visualP)) * Math.PI);
+        const targetLift = -wave * (2.1 + energyBoost * 1.1);
+        const targetScale = 1 + wave * (0.036 + energyBoost * 0.022);
+        const targetGlow = wave * (10 + energyBoost * 7);
+
+        ch.visualLift += (targetLift - ch.visualLift) * (targetLift < ch.visualLift ? riseLerp : settleLerp);
+        ch.visualScale += (targetScale - ch.visualScale) * (targetScale > ch.visualScale ? riseLerp : settleLerp);
+        ch.visualGlow += (targetGlow - ch.visualGlow) * (targetGlow > ch.visualGlow ? riseLerp : settleLerp);
+
+        const isFullyLit =
+          targetP >= 1 &&
+          ch.visualP >= 0.996 &&
+          Math.abs(ch.visualLift) < 0.04 &&
+          Math.abs(ch.visualScale - 1) < 0.001 &&
+          ch.visualGlow < 0.15;
+
+        const isStillPending =
+          targetP <= 0 &&
+          ch.visualP <= 0.003 &&
+          Math.abs(ch.visualLift) < 0.04 &&
+          ch.visualGlow < 0.15;
+
+        if (isStillPending) {
+          if (ch.state !== 'pending') {
+            ch.visualP = 0;
+            ch.visualLift = 0;
+            ch.visualScale = 1;
+            ch.visualGlow = 0;
+            resetCharEl(ch.el);
+            ch.el.classList.remove('active', 'completed');
+            ch.state = 'pending';
           }
           continue;
         }
 
-        // ── Force complete if next word has started ──
-        if (nextWord && timeMs >= nextWord.start) {
-          if (word.state !== 'completed') {
-            word.el.style.setProperty('--word-progress', '100%');
-            word.el.style.setProperty('--word-energy', '0');
-            word.el.classList.replace('active', 'completed') || word.el.classList.add('completed');
-            word.state = 'completed';
+        if (isFullyLit) {
+          if (ch.state !== 'completed') {
+            ch.visualP = 1;
+            ch.visualLift = 0;
+            ch.visualScale = 1;
+            ch.visualGlow = 0;
+            resetCharEl(ch.el);
+            ch.el.classList.remove('active');
+            ch.el.classList.add('completed');
+            ch.state = 'completed';
           }
           continue;
         }
 
-        // ── Active ──
-        if (timeMs >= word.start && timeMs < word.end) {
-          const duration = Math.max(1, word.end - word.start);
-          const progress = Math.max(0, Math.min(1, (timeMs - word.start) / duration));
-
-          word.el.style.setProperty('--word-progress', `${(progress * 100).toFixed(1)}%`);
-
-          // Apple Music signature sustained-note vocal pulse
-          const isLongNote = duration > 750;
-          const activeEnergy = isLongNote 
-            ? Math.min(1, wordEnergyRef.current * 1.8) 
-            : Math.min(1, wordEnergyRef.current * 0.85);
-          word.el.style.setProperty('--word-energy', activeEnergy.toFixed(2));
-
-          if (word.state !== 'active') {
-            word.el.classList.add('active');
-            word.el.classList.remove('completed');
-            word.state = 'active';
-          }
-
-        // ── Complete ──
-        } else if (timeMs >= word.end && word.state !== 'completed') {
-          word.el.style.setProperty('--word-progress', '100%');
-          word.el.style.setProperty('--word-energy', '0');
-          word.el.classList.replace('active', 'completed') || word.el.classList.add('completed');
-          word.state = 'completed';
+        const alpha = 0.28 + 0.72 * ch.visualP;
+        const glowNorm = Math.min(1, ch.visualGlow / 12);
+        ch.el.style.setProperty('--char-alpha', alpha.toFixed(3));
+        ch.el.style.setProperty('--char-lift', `${ch.visualLift.toFixed(2)}px`);
+        ch.el.style.setProperty('--char-scale', ch.visualScale.toFixed(4));
+        ch.el.style.setProperty('--char-glow', `${ch.visualGlow.toFixed(1)}px`);
+        ch.el.style.setProperty('--char-glow-alpha', (glowNorm * 0.44).toFixed(3));
+        ch.el.style.setProperty('--char-halo-alpha', (glowNorm * 0.18).toFixed(3));
+        if (ch.state !== 'active') {
+          ch.el.classList.add('active');
+          ch.el.classList.remove('completed');
+          ch.state = 'active';
         }
-      }
-
-      // 3. Ambient pulsing background animation (uses the already fetched dataArray)
-      try {
-        if (dataArray && isPlaying && isFullscreen) {
-          // Sub-bass and Bass bins (Bins 1 to 10 covers ~23Hz to ~234Hz with 2048 fftSize/48kHz sampleRate)
-          let sumBass = 0;
-          for (let i = 1; i <= 10; i++) {
-            sumBass += dataArray[i] || 0;
-          }
-          const averageBass = sumBass / 10;
-          const bassPercent = averageBass / 255.0;
-
-          // Smooth using linear interpolation (exponential decay) for clean/soothing easing
-          smoothedBassRef.current = smoothedBassRef.current * 0.72 + bassPercent * 0.28;
-
-          // Apply scale to container and opacity changes to backdrop
-          const scaleVal = 1.0 + smoothedBassRef.current * 0.04;
-          const opacityVal = 0.65 - smoothedBassRef.current * 0.15;
-
-          if (ambientContainerRef.current) {
-            ambientContainerRef.current.style.transform = `scale(${scaleVal})`;
-          }
-          if (backdropRef.current) {
-            backdropRef.current.style.background = `rgba(0, 0, 0, ${opacityVal})`;
-          }
-
-          // Individual blob scaling for deep organic multi-layered parallax beat reaction
-          const scale1 = 1.0 + smoothedBassRef.current * 0.18;
-          const scale2 = 1.0 + smoothedBassRef.current * 0.12;
-          const scale3 = 1.0 + smoothedBassRef.current * 0.22;
-
-          if (blob1Ref.current) {
-            blob1Ref.current.style.transform = `scale(${scale1}) translate3d(0,0,0)`;
-          }
-          if (blob2Ref.current) {
-            blob2Ref.current.style.transform = `scale(${scale2}) translate3d(0,0,0)`;
-          }
-          if (blob3Ref.current) {
-            blob3Ref.current.style.transform = `scale(${scale3}) translate3d(0,0,0)`;
-          }
-        } else {
-          // Reset when not playing/full screen to standard values
-          smoothedBassRef.current = smoothedBassRef.current * 0.72;
-          const scaleVal = 1.0 + smoothedBassRef.current * 0.04;
-          const opacityVal = 0.65 - smoothedBassRef.current * 0.15;
-
-          if (ambientContainerRef.current) {
-            ambientContainerRef.current.style.transform = `scale(${scaleVal})`;
-          }
-          if (backdropRef.current) {
-            backdropRef.current.style.background = `rgba(0, 0, 0, ${opacityVal})`;
-          }
-
-          if (blob1Ref.current) {
-            blob1Ref.current.style.transform = `scale(1) translate3d(0,0,0)`;
-          }
-          if (blob2Ref.current) {
-            blob2Ref.current.style.transform = `scale(1) translate3d(0,0,0)`;
-          }
-          if (blob3Ref.current) {
-            blob3Ref.current.style.transform = `scale(1) translate3d(0,0,0)`;
-          }
-        }
-      } catch (err) {
-        console.error('Ambient pulsing animation tick failed:', err);
       }
 
       rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, syncedLines, playbackSpeed, isFullscreen, syncOffset, isBuffering]);
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (rafId === null) {
+        lastFrameNow = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
-  // Fetch lyrics when track changes
-  const fetchLyrics = useCallback(async () => {
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(tick);
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, syncedLines, playbackSpeed, isFullscreen, syncOffset, isBuffering, isEditing, isSyncMode, currentTrack?.id, wordHighlightEnabled, getAnalyser]);
+
+  // Fetch lyrics when track changes (with AbortController & race guard)
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const fetchLyrics = useCallback(async (force = false) => {
     if (!currentTrack) return;
-    if (lastTrackIdRef.current === currentTrack.id) return;
+    if (!force && lastTrackIdRef.current === currentTrack.id) return;
     lastTrackIdRef.current = currentTrack.id;
+
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
 
     setRawLrcText('');
     setPlainLyrics('');
@@ -1277,11 +1283,15 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     setIsSyncMode(false);
     setLoading(true);
     activeLineIndexRef.current = -1;
+    attemptedCacheLineRef.current = -1;
+    maxTimeMsRef.current = 0;
+    lastTimeMsRef.current = 0;
+    wordCacheRef.current = [];
     setActiveLineIndex(-1);
 
     const manualLyrics = (currentTrack as any).lyrics;
     if (manualLyrics) {
-      if (manualLyrics.includes('[00:')) {
+      if (/\[\d+:\d+/.test(manualLyrics)) {
         setRawLrcText(manualLyrics);
       }
       setPlainLyrics(manualLyrics.replace(/\[\d+:\d+\.\d+\]/g, ''));
@@ -1302,9 +1312,11 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
         params.set('duration', currentTrack.duration.toString());
       }
 
-      const res = await fetch(`${api.baseUrl}/api/lyrics?${params.toString()}`);
+      const res = await fetch(`${api.baseUrl}/api/lyrics?${params.toString()}`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (res.ok) {
         const data = await res.json();
+        if (controller.signal.aborted) return;
         let loadedSynced = false;
         
         if (data.provider) {
@@ -1323,10 +1335,27 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
 
         const effectiveSynced = data.ttml || data.syncedLyrics;
         if (effectiveSynced) {
-          setRawLrcText(effectiveSynced);
-          setPlainLyrics(data.plainLyrics || effectiveSynced.replace(/<[^>]+>/g, '').replace(/\[\d+:\d+\.\d+\]/g, ''));
-          setHasLyrics(true);
-          loadedSynced = true;
+          const cleanFallbackPlain =
+            data.plainLyrics ||
+            effectiveSynced
+              .replace(/<[^>]+>/g, '')
+              .replace(/\[\d+:\d+(?:[.:]\d+)?\]/g, '')
+              .trim();
+          const candidateParsed = parseLRC(effectiveSynced, false);
+          if (candidateParsed.length > 0) {
+            setRawLrcText(effectiveSynced);
+            setPlainLyrics(cleanFallbackPlain);
+            setHasLyrics(true);
+            loadedSynced = true;
+          } else if (data.syncedLyrics && data.syncedLyrics !== effectiveSynced) {
+            const lrcParsed = parseLRC(data.syncedLyrics, false);
+            if (lrcParsed.length > 0) {
+              setRawLrcText(data.syncedLyrics);
+              setPlainLyrics(cleanFallbackPlain);
+              setHasLyrics(true);
+              loadedSynced = true;
+            }
+          }
         }
         
         if (!loadedSynced && data.plainLyrics) {
@@ -1336,21 +1365,22 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
       } else {
         setFetchError(true);
       }
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return;
       console.error('Lyrics fetch error:', e);
       setFetchError(true);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [currentTrack]);
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.album, currentTrack?.duration]);
 
   useEffect(() => {
     fetchLyrics();
+    return () => { fetchAbortRef.current?.abort(); };
   }, [fetchLyrics]);
 
   const handleRetry = () => {
-    lastTrackIdRef.current = null;
-    fetchLyrics();
+    fetchLyrics(true);
   };
 
   const handleStartEdit = () => {
@@ -1487,10 +1517,10 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     setIsFullscreen(false);
   };
 
-  // Listen to keyboard Space/Enter to sync lines in sync mode
+  // Listen to keyboard Space/Enter only while sync mode is active
   useEffect(() => {
+    if (!isSyncMode) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isSyncMode) return;
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
         syncCurrentLine();
@@ -1533,6 +1563,16 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                 )}
               </div>
               <div className="flex items-center gap-1">
+                {quoteLines.length > 0 && currentTrack && (
+                  <button
+                    onClick={() => setShowQuoteCard(true)}
+                    className="px-3 py-1 rounded-full text-xs font-bold transition-all border bg-white/5 text-neutral-300 border-white/10 hover:text-white hover:bg-white/15 flex items-center gap-1.5"
+                    title="Create shareable lyric quote card"
+                  >
+                    <Share2 size={12} />
+                    Quote Card
+                  </button>
+                )}
                 <button
                   onClick={() => setShowRomanization(!showRomanization)}
                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition-all border ${
@@ -1544,6 +1584,16 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                 >
                   あ/A
                 </button>
+                {quoteLines.length > 0 && currentTrack && (
+                  <button
+                    onClick={() => setShowQuoteCard(true)}
+                    className="p-1 rounded hover:bg-white/10 text-neutral-400 hover:text-white transition-colors"
+                    title="Share lyric quote card"
+                    aria-label="Share lyric quote card"
+                  >
+                    <Share2 size={14} />
+                  </button>
+                )}
                 <IconButton onClick={() => setIsFullscreen(true)} size="small" sx={{ color: 'neutral.400' }} title="Full Screen View">
                   <Maximize2 size={14} />
                 </IconButton>
@@ -1608,16 +1658,16 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                       const isBg = line.isBackground || line.singer === 'v2';
                       const dist = Math.abs(idx - activeLineIndex);
                       let lineOpacity = 0.18;
-                      let lineBlur = 2.2;
+                      let lineBlur = 1.4;
                       if (isActive) {
                         lineOpacity = 1;
                         lineBlur = 0;
                       } else if (dist === 1) {
-                        lineOpacity = 0.52;
-                        lineBlur = 0.5;
+                        lineOpacity = 0.56;
+                        lineBlur = 0.4;
                       } else if (dist === 2) {
-                        lineOpacity = 0.32;
-                        lineBlur = 1.2;
+                        lineOpacity = 0.34;
+                        lineBlur = 0.85;
                       }
 
                       return (
@@ -1626,19 +1676,22 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                             ref={isActive ? activeLineRef : undefined}
                             onClick={() => handleLineClick(line.time)}
                             data-line-index={idx}
-                            className={`lyrics-line py-2.5 px-2 cursor-pointer rounded-lg transition-all duration-300 relative ${
+                            className={`lyrics-line py-2.5 px-2 cursor-pointer rounded-lg relative ${
                               isBg ? 'text-right pl-6 italic' : 'text-left'
                             } ${
                               isActive
-                                ? 'active active-line text-white font-bold bg-white/5 shadow-sm'
-                                : 'text-neutral-400 hover:text-white font-medium'
+                                ? 'active active-line text-white font-bold bg-white/[0.04]'
+                                : 'text-neutral-400 hover:text-white font-semibold'
                             }`}
                             style={{ 
                               fontSize: `${fontSize - 2}px`,
-                              transform: isActive ? 'scale(1.04) translate3d(0, 0, 0)' : 'scale(1.0) translate3d(0, 0, 0)',
+                              lineHeight: 1.42,
+                              transform: isActive ? 'scale(1.035) translate3d(0, 0, 0)' : 'scale(0.96) translate3d(0, 0, 0)',
                               transformOrigin: isBg ? 'right center' : 'left center',
                               opacity: lineOpacity,
-                              filter: lineBlur > 0 ? `blur(${lineBlur}px)` : 'none'
+                              filter: lineBlur > 0 ? `blur(${lineBlur}px)` : 'none',
+                              contentVisibility: 'auto',
+                              containIntrinsicSize: '0 40px',
                             }}
                           >
                             {isBg && (
@@ -1646,18 +1699,20 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                                 BG
                               </span>
                             )}
-                            {line.words && line.words.length > 0 && wordHighlightEnabled ? (
-                              <span className="inline-block transition-all duration-300">
+                            {isActive && line.words && line.words.length > 0 && wordHighlightEnabled ? (
+                              <span className="karaoke-word-group">
                                 {line.words.map((wordInfo, wIdx) => (
                                   <React.Fragment key={wIdx}>
                                     <span
-                                      className={`karaoke-word ${wordInfo.isBackground ? 'italic opacity-80' : ''}`}
-                                      data-start={wordInfo.start}
-                                      data-end={wordInfo.end}
+                                      className={`inline-block whitespace-nowrap ${wordInfo.isBackground ? 'italic opacity-80' : ''}`}
                                     >
-                                      {wordInfo.word}
+                                      {splitGraphemes(wordInfo.word).map((ch, cIdx) => (
+                                        <span key={cIdx} className="karaoke-char">
+                                          {ch}
+                                        </span>
+                                      ))}
                                     </span>
-                                    {wordInfo.hasTrailingSpace !== false && (wIdx < line.words!.length - 1) && (wordInfo.hasTrailingSpace || !line.isSyllableSynced ? ' ' : '')}
+                                    {wordInfo.hasTrailingSpace !== false && (wIdx < line.words!.length - 1) ? ' ' : ''}
                                   </React.Fragment>
                                 ))}
                               </span>
@@ -1708,7 +1763,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                 {/* Plain Lyrics Display (no sync) */}
                 {!loading && !isEditing && syncedLines.length === 0 && hasLyrics && plainLyrics && (
                   <div className="flex-1 flex flex-col gap-3 overflow-hidden">
-                    <div className="flex-1 overflow-y-auto px-2 text-[13px] leading-[1.8] text-neutral-300 font-sans whitespace-pre-wrap">
+                    <div className="lyrics-plain-aesthetic flex-1 overflow-y-auto px-2 text-[14px] text-neutral-200/90 whitespace-pre-wrap">
                       {plainLyrics}
                     </div>
                     <div className="flex flex-col gap-2 shrink-0">
@@ -1781,13 +1836,14 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
             transition={{ duration: 0.52, ease: [0.16, 1, 0.3, 1] }}
             className="fixed inset-0 z-[100] flex flex-col bg-black text-white"
           >
-            {/* High-End Apple Music-style Frosted Glass Album Aura Backdrop */}
+            {/* High-End Apple Music-style Frosted Glass Album Aura Backdrop (single blur pass) */}
             <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-              {currentTrack?.coverArtUrl ? (
+              {(api.coverUrl(fallbackCoverUrl || currentTrack?.coverArtUrl, currentTrack?.videoId)) ? (
                 <img
-                  src={api.coverUrl(currentTrack.coverArtUrl, currentTrack.videoId) || ''}
+                  src={api.coverUrl(fallbackCoverUrl || currentTrack?.coverArtUrl, currentTrack?.videoId)!}
                   alt=""
-                  className="w-full h-full object-cover filter blur-[100px] scale-125 opacity-30 brightness-75 contrast-125 transition-all duration-1000"
+                  decoding="async"
+                  className="w-full h-full object-cover blur-[72px] scale-125 opacity-30 brightness-75 contrast-125 transition-opacity duration-700"
                 />
               ) : (
                 <div 
@@ -1796,13 +1852,11 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                     background: ambientColors && ambientColors.length >= 2
                       ? `radial-gradient(circle at 30% 40%, ${ambientColors[0]} 0%, ${ambientColors[1]} 60%, #050508 100%)`
                       : 'linear-gradient(135deg, #18181f 0%, #09090b 100%)',
-                    filter: 'blur(80px) brightness(0.4)',
-                    opacity: 0.8
+                    opacity: 0.75
                   }}
                 />
               )}
-              {/* Refined Glassmorphic Darkening Veil */}
-              <div className="absolute inset-0 bg-neutral-950/70 backdrop-blur-[60px]" />
+              <div className="absolute inset-0 bg-neutral-950/65" />
             </div>
 
             {/* Top Bar: Close Button top-left, Settings/Toggles top-right */}
@@ -1821,6 +1875,45 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                     <Sparkles className="w-3 h-3 text-amber-400" />
                     {providerName}
                   </span>
+                )}
+                {/* Compact per-track timing calibration (Shift+click for ±0.5s, click value to reset) */}
+                <div
+                  className="flex items-center gap-0.5 px-1 py-0.5 rounded-full bg-white/5 border border-white/10 text-[11px] font-mono text-neutral-300"
+                  title="Lyrics timing offset (Shift+click for ±0.5s; click value to reset)"
+                >
+                  <button
+                    onClick={(e) => adjustSyncOffset(e.shiftKey ? -500 : -100)}
+                    className="px-1.5 py-0.5 rounded-full hover:bg-white/15 hover:text-white transition-colors"
+                    aria-label="Delay lyrics"
+                  >
+                    −
+                  </button>
+                  <button
+                    onClick={resetSyncOffset}
+                    className={`min-w-[44px] text-center px-1 py-0.5 rounded-full hover:bg-white/10 transition-colors ${
+                      syncOffset !== 0 ? 'text-amber-300 font-bold' : 'text-neutral-300'
+                    }`}
+                    aria-label="Reset lyrics timing offset"
+                  >
+                    {syncOffset > 0 ? `+${(syncOffset / 1000).toFixed(1)}s` : `${(syncOffset / 1000).toFixed(1)}s`}
+                  </button>
+                  <button
+                    onClick={(e) => adjustSyncOffset(e.shiftKey ? 500 : 100)}
+                    className="px-1.5 py-0.5 rounded-full hover:bg-white/15 hover:text-white transition-colors"
+                    aria-label="Advance lyrics"
+                  >
+                    +
+                  </button>
+                </div>
+                {quoteLines.length > 0 && currentTrack && (
+                  <button
+                    onClick={() => setShowQuoteCard(true)}
+                    className="px-3 py-1 rounded-full text-xs font-bold transition-all border bg-white/5 text-neutral-300 border-white/10 hover:text-white hover:bg-white/15 flex items-center gap-1.5"
+                    title="Create shareable lyric quote card"
+                  >
+                    <Share2 size={12} />
+                    Quote Card
+                  </button>
                 )}
                 <button
                   onClick={() => setShowRomanization(!showRomanization)}
@@ -1888,17 +1981,17 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                           const isActive = idx === activeLineIndex;
                           const isBg = line.isBackground || line.singer === 'v2';
                           const dist = Math.abs(idx - activeLineIndex);
-                          let lineOpacity = 0.15;
-                          let lineBlur = 2.5;
+                          let lineOpacity = 0.18;
+                          let lineBlur = 1.6;
                           if (isActive) {
                             lineOpacity = 1.0;
                             lineBlur = 0;
                           } else if (dist === 1) {
-                            lineOpacity = 0.52;
-                            lineBlur = 0.6;
+                            lineOpacity = 0.56;
+                            lineBlur = 0.45;
                           } else if (dist === 2) {
-                            lineOpacity = 0.30;
-                            lineBlur = 1.4;
+                            lineOpacity = 0.32;
+                            lineBlur = 1.0;
                           }
 
                           return (
@@ -1907,20 +2000,22 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                                 ref={isActive ? activeFullLineRef : undefined}
                                 onClick={() => handleLineClick(line.time)}
                                 data-line-index={idx}
-                                className={`lyrics-line py-4 px-2 cursor-pointer transition-all duration-500 select-none my-6 flex flex-col ${
+                                className={`lyrics-line py-4 px-3 cursor-pointer select-none my-6 flex flex-col ${
                                   isBg ? 'items-end text-right origin-right' : 'items-start text-left origin-left'
                                 } ${
                                   isActive ? 'active active-line' : ''
                                 }`}
                                 style={{
                                   fontSize: `${fontSize + 12}px`,
-                                  lineHeight: 1.45,
+                                  lineHeight: 1.42,
                                   opacity: lineOpacity,
                                   filter: lineBlur > 0 ? `blur(${lineBlur}px)` : 'none',
-                                  transform: isActive ? 'scale(1.08) translate3d(0, 0, 0)' : 'scale(0.96) translate3d(0, 0, 0)',
+                                  transform: isActive ? 'scale(1.035) translate3d(0, 0, 0)' : 'scale(0.955) translate3d(0, 0, 0)',
                                   color: 'white',
                                   fontWeight: isActive ? 800 : 700,
-                                  letterSpacing: '-0.02em'
+                                  letterSpacing: '-0.025em',
+                                  contentVisibility: 'auto',
+                                  containIntrinsicSize: '0 64px',
                                 }}
                               >
                                 <div className="flex items-center gap-2">
@@ -1930,18 +2025,20 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                                     </span>
                                   )}
                                   <div className={isBg ? 'italic' : ''}>
-                                    {line.words && line.words.length > 0 && wordHighlightEnabled ? (
-                                      <span className="inline-block transition-all duration-300">
+                                    {isActive && line.words && line.words.length > 0 && wordHighlightEnabled ? (
+                                      <span className="karaoke-word-group">
                                         {line.words.map((wordInfo, wIdx) => (
                                           <React.Fragment key={wIdx}>
                                             <span
-                                              className={`karaoke-word inline-block ${wordInfo.isBackground ? 'italic opacity-85' : ''}`}
-                                              data-start={wordInfo.start}
-                                              data-end={wordInfo.end}
+                                              className={`inline-block whitespace-nowrap ${wordInfo.isBackground ? 'italic opacity-85' : ''}`}
                                             >
-                                              {wordInfo.word}
+                                              {splitGraphemes(wordInfo.word).map((ch, cIdx) => (
+                                                <span key={cIdx} className="karaoke-char">
+                                                  {ch}
+                                                </span>
+                                              ))}
                                             </span>
-                                            {wordInfo.hasTrailingSpace !== false && (wIdx < line.words!.length - 1) && (wordInfo.hasTrailingSpace || !line.isSyllableSynced ? ' ' : '')}
+                                            {wordInfo.hasTrailingSpace !== false && (wIdx < line.words!.length - 1) ? ' ' : ''}
                                           </React.Fragment>
                                         ))}
                                       </span>
@@ -1989,7 +2086,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                           );
                         })
                       ) : (
-                        <div className="text-left text-neutral-400 font-semibold mt-20 text-lg px-2">
+                        <div className="lyrics-plain-aesthetic text-left text-neutral-200/90 font-semibold mt-20 text-2xl px-3 whitespace-pre-wrap">
                           {loading ? 'Fetching lyrics...' : plainLyrics || 'No synced lyrics available for this track.'}
                         </div>
                       )}
@@ -2165,6 +2262,15 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {showQuoteCard && currentTrack && quoteLines.length > 0 && (
+        <LyricQuoteCardModal
+          track={currentTrack}
+          lines={quoteLines}
+          initialIndex={Math.max(0, activeLineIndex)}
+          onClose={() => setShowQuoteCard(false)}
+        />
+      )}
     </>
   );
 };

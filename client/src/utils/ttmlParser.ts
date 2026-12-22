@@ -113,48 +113,68 @@ function extractLinesFromDoc(doc: Document): TtmlParseResult {
     if (agentAttr) hasMultiSinger = true;
     if (isLineBg) hasBackgroundVocals = true;
 
-    const spanElements = p.querySelectorAll('span');
     const words: TtmlWord[] = [];
     const bgWords: TtmlWord[] = [];
     let lineText = '';
 
-    if (spanElements.length > 0) {
-      isWordSynced = true;
-      spanElements.forEach((span) => {
-        const spanBegin = span.getAttribute('begin') || span.getAttribute('data-begin');
-        const spanEnd = span.getAttribute('end') || span.getAttribute('data-end');
-        const spanRole = span.getAttribute('ttm:role') || span.getAttribute('role');
-        const isSpanBg = spanRole === 'x-bg' || isLineBg;
+    // Recursively walk spans so nested wrapper spans (e.g. ttm:role="x-bg" wrapping syllable spans)
+    // propagate background metadata without duplicating parent + child text.
+    const hasSpans = p.querySelector('span') !== null;
 
-        const wStart = spanBegin ? parseTimestampToMs(spanBegin) : lineStartMs;
-        const wEnd = spanEnd ? parseTimestampToMs(spanEnd) : (lineEndMs || wStart + 300);
-        const rawSpanText = span.textContent || '';
-        const hasTrailing = /\s$/.test(rawSpanText) || span.nextSibling?.nodeType === Node.TEXT_NODE;
+    const visitNode = (node: Node, inheritedBg: boolean, inheritedStartMs: number, inheritedEndMs: number) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        lineText += node.textContent || '';
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const el = node as Element;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'span' || tag.endsWith(':span')) {
+        const spanBegin = el.getAttribute('begin') || el.getAttribute('data-begin');
+        const spanEnd = el.getAttribute('end') || el.getAttribute('data-end');
+        const spanRole = el.getAttribute('ttm:role') || el.getAttribute('role');
+        const isSpanBg = spanRole === 'x-bg' || spanRole === 'background' || inheritedBg;
+        const wStart = spanBegin ? parseTimestampToMs(spanBegin) : inheritedStartMs;
+        const wEnd = spanEnd ? parseTimestampToMs(spanEnd) : (inheritedEndMs || wStart + 300);
+
+        const hasNestedSpan = el.querySelector('span') !== null;
+        if (hasNestedSpan) {
+          el.childNodes.forEach((child) => visitNode(child, isSpanBg, wStart, wEnd));
+          return;
+        }
+
+        const rawSpanText = el.textContent || '';
+        const hasTrailing =
+          /\s$/.test(rawSpanText) ||
+          (el.nextSibling?.nodeType === Node.TEXT_NODE && /\s/.test(el.nextSibling.nodeValue || ''));
         const trimmedSpanText = rawSpanText.trim();
+        lineText += rawSpanText;
 
         if (trimmedSpanText) {
-          // If span contains word without spaces, check if syllable
-          if (trimmedSpanText.length > 0 && !trimmedSpanText.includes(' ')) {
+          if (!trimmedSpanText.includes(' ')) {
             isSyllableSynced = true;
           }
-
           const wordObj: TtmlWord = {
             word: trimmedSpanText,
             start: wStart,
             end: wEnd,
             isBackground: isSpanBg,
-            hasTrailingSpace: hasTrailing
+            hasTrailingSpace: hasTrailing,
           };
-
           if (isSpanBg && !isLineBg) {
             bgWords.push(wordObj);
           } else {
             words.push(wordObj);
           }
         }
-      });
+      } else {
+        el.childNodes.forEach((child) => visitNode(child, inheritedBg, inheritedStartMs, inheritedEndMs));
+      }
+    };
 
-      lineText = Array.from(spanElements).map(s => s.textContent).join('');
+    if (hasSpans) {
+      isWordSynced = true;
+      p.childNodes.forEach((child) => visitNode(child, isLineBg, lineStartMs, lineEndMs));
     } else {
       lineText = p.textContent || '';
     }

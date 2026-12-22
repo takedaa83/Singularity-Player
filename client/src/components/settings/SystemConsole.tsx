@@ -48,7 +48,7 @@ const CATEGORY_CHIPS: { label: string; value: LogCategory; icon: React.ElementTy
 export const SystemConsole: React.FC = () => {
   const [logs, setLogs] = useState<LogEntry[]>(() => loggerService.getLogs());
   const [selectedCategory, setSelectedCategory] = useState<LogCategory>('all');
-  const [filterLevel, setFilterLevel] = useState<LogLevel | 'all'>('all');
+  const [filterLevel] = useState<LogLevel | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
   const [pingMs, setPingMs] = useState<number | null>(null);
@@ -68,7 +68,7 @@ export const SystemConsole: React.FC = () => {
 
   useEffect(() => {
     if (autoScroll && consoleEndRef.current) {
-      consoleEndRef.current.scrollIntoView({ behavior: 'smooth' });
+      consoleEndRef.current.scrollIntoView({ behavior: 'auto' });
     }
   }, [logs, autoScroll]);
 
@@ -126,7 +126,7 @@ export const SystemConsole: React.FC = () => {
       loggerService.addSystemLog(
         'audio',
         'info',
-        `[Diagnostic Audio Engine] Context: ${diag.audioContextState} | Sample Rate: ${diag.sampleRate}Hz | Render FPS: ${diag.measuredFps} | LUFS: ${diag.estimatedLufs}`
+        `[Diagnostic Audio Engine] Status: ${diag.status} | Sample Rate: ${diag.sampleRate}Hz | Render FPS: ${diag.measuredFps} | LUFS: ${diag.estimatedLufs}`
       );
       toast('Audio Engine telemetry logged to console', 'info');
     } catch (err: any) {
@@ -357,21 +357,23 @@ export const SystemConsole: React.FC = () => {
             placeholder="Search logs..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <Search size={13} color="#64748b" />
-                </InputAdornment>
-              ),
-              sx: {
-                fontSize: '11px',
-                height: 28,
-                bgcolor: 'rgba(255, 255, 255, 0.04)',
-                borderRadius: '6px',
-                color: '#fff',
-                width: { xs: 130, sm: 180 },
-                '& fieldset': { borderColor: 'rgba(255, 255, 255, 0.1)' },
-                '&:hover fieldset': { borderColor: 'rgba(255, 255, 255, 0.2)' },
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <Search size={13} color="#64748b" />
+                  </InputAdornment>
+                ),
+                sx: {
+                  fontSize: '11px',
+                  height: 28,
+                  bgcolor: 'rgba(255, 255, 255, 0.04)',
+                  borderRadius: '6px',
+                  color: '#fff',
+                  width: { xs: 130, sm: 180 },
+                  '& fieldset': { borderColor: 'rgba(255, 255, 255, 0.1)' },
+                  '&:hover fieldset': { borderColor: 'rgba(255, 255, 255, 0.2)' },
+                },
               },
             }}
           />

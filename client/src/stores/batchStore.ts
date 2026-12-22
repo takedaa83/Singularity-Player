@@ -23,9 +23,14 @@ export const useBatchStore = create<BatchState>()(
 
       addTracks: (newTracks) => {
         const { tracks } = get();
-        const filtered = newTracks.filter(
-          (nt) => !tracks.some((t) => t.id === nt.id)
-        );
+        const existingIds = new Set(tracks.map((t) => t.id));
+        const filtered: Track[] = [];
+        for (const nt of newTracks) {
+          if (!existingIds.has(nt.id)) {
+            existingIds.add(nt.id);
+            filtered.push(nt);
+          }
+        }
         if (filtered.length === 0) return;
         set({ tracks: [...tracks, ...filtered] });
       },

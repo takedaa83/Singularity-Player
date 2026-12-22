@@ -66,7 +66,7 @@ export const SpotifyImportModal: React.FC<SpotifyImportModalProps> = ({
   const [resolvedTracks, setResolvedTracks] = useState<Track[]>([]);
   const [resolveProgress, setResolveProgress] = useState(0);
 
-  const { addToast } = useToastStore();
+  const addToast = useToastStore((s) => s.addToast);
   const navigate = useNavigate();
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -74,17 +74,13 @@ export const SpotifyImportModal: React.FC<SpotifyImportModalProps> = ({
   const isMountedRef = useRef(true);
 
   useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-      if (navTimerRef.current) {
-        clearTimeout(navTimerRef.current);
-      }
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') handleCancel();
     };
-  }, []);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
 
   function handleCancel() {
     if (abortControllerRef.current) {
@@ -266,6 +262,9 @@ export const SpotifyImportModal: React.FC<SpotifyImportModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Import Spotify Playlist"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
           onClick={handleCancel}
         >

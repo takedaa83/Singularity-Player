@@ -23,32 +23,56 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
 
   const debounceTimerRef = useRef<number | null>(null);
   const searchDebounceRef = useRef<number | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
+  const suggestionsAbortRef = useRef<AbortController | null>(null);
+  const trendingCacheRef = useRef<{ items: string[]; fetchedAt: number }>({ items: [], fetchedAt: 0 });
+  const isMountedRef = useRef(true);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const { getSearchHistory, addSearchHistoryEntry, clearSearchHistory } = useLibraryDB();
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+      suggestionsAbortRef.current?.abort();
+    };
+  }, []);
 
   // Sync initialValue
   useEffect(() => {
     setQuery(initialValue);
   }, [initialValue]);
 
-  // Load search history and trending queries
-  const loadDropdownData = useCallback(async () => {
+  // Load search history and TTL-cached trending queries (5 min)
+  const loadDropdownData = useCallback(async (forceTrending = false) => {
     try {
       const hist = await getSearchHistory(8);
+      if (!isMountedRef.current) return;
       setHistory(hist.map(h => ({ query: h.query, id: h.id })));
 
+      const TRENDING_TTL_MS = 5 * 60 * 1000;
+      const cache = trendingCacheRef.current;
+      if (!forceTrending && cache.items.length > 0 && Date.now() - cache.fetchedAt < TRENDING_TTL_MS) {
+        return;
+      }
+
       const trendingRes = await fetch(`${api.baseUrl}/api/search/trending`);
-      if (trendingRes.ok) {
+      if (trendingRes.ok && isMountedRef.current) {
         const trendData = await trendingRes.json();
-        setTrending(trendData);
+        if (Array.isArray(trendData)) {
+          trendingCacheRef.current = { items: trendData, fetchedAt: Date.now() };
+          setTrending(trendData);
+        }
       }
     } catch (err) {
       console.error('Failed to load search context:', err);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [getSearchHistory]);
 
   useEffect(() => {
     loadDropdownData();
@@ -65,20 +89,27 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  // Fetch live suggestions
+  // Fetch live suggestions with cancellation for stale requests
   const fetchSuggestions = async (val: string) => {
+    suggestionsAbortRef.current?.abort();
     if (!val.trim() || val.trim().length < 2) {
       setSuggestions([]);
       return;
     }
+    const controller = new AbortController();
+    suggestionsAbortRef.current = controller;
     try {
-      const res = await fetch(`${api.baseUrl}/api/search/suggestions?q=${encodeURIComponent(val)}`);
-      if (res.ok) {
+      const res = await fetch(`${api.baseUrl}/api/search/suggestions?q=${encodeURIComponent(val)}`, {
+        signal: controller.signal,
+      });
+      if (res.ok && !controller.signal.aborted && isMountedRef.current) {
         const data = await res.json();
         setSuggestions(data);
       }
-    } catch (e) {
-      console.error('Suggestions fetch error:', e);
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') {
+        console.error('Suggestions fetch error:', e);
+      }
     }
   };
 
@@ -112,6 +143,9 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
   };
 
   const handleSuggestionClick = (selectedQuery: string) => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    suggestionsAbortRef.current?.abort();
     setQuery(selectedQuery);
     setShowDropdown(false);
     onSearch(selectedQuery);
@@ -143,8 +177,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
   const handleClearAllHistory = async (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const db = await import('../../lib/db').then(m => m.initDB());
-      await db.clear('searchHistory');
+      await clearSearchHistory();
       loadDropdownData();
     } catch (err) {
       console.error('Failed to clear search history:', err);
@@ -175,6 +208,9 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
   };
 
   const handleClear = () => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    suggestionsAbortRef.current?.abort();
     setQuery('');
     setSuggestions([]);
     setShowDropdown(false);
@@ -229,6 +265,10 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
           onFocus={() => { 
+            if (blurTimerRef.current) {
+              clearTimeout(blurTimerRef.current);
+              blurTimerRef.current = null;
+            }
             setShowDropdown(true); 
             setHighlightedIndex(-1); 
             loadDropdownData(); 
@@ -236,7 +276,8 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
           }}
           onBlur={() => {
             // Delay slightly so click events on dropdown entries fire first
-            setTimeout(() => setIsFocused(false), 200);
+            if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = window.setTimeout(() => setIsFocused(false), 200);
           }}
           placeholder="Search songs, artists..."
           aria-label="Search input"
@@ -444,11 +485,13 @@ export const SearchInput: React.FC<SearchInputProps> = ({ onSearch, initialValue
         </Paper>
       )}
 
-      <AudioRecognizer
-        isOpen={isRecognizerOpen}
-        onClose={() => setIsRecognizerOpen(false)}
-        onRecognized={handleRecognized}
-      />
+      {isRecognizerOpen && (
+        <AudioRecognizer
+          isOpen={isRecognizerOpen}
+          onClose={() => setIsRecognizerOpen(false)}
+          onRecognized={handleRecognized}
+        />
+      )}
     </Box>
   );
 };

@@ -1,15 +1,24 @@
 import { Router, Request, Response } from 'express';
 import * as path from 'path';
-import * as fs from 'fs';
+import * as fsPromises from 'fs/promises';
 import archiver from 'archiver';
 import { getUploadsDir } from '../utils/paths';
 
 const router = Router();
+const MAX_BATCH_TRACKS = 200;
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fsPromises.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // GET /api/download/single/:filename
-router.get('/single/:filename', (req: Request, res: Response) => {
-  // Sanitize filename: strip any directory components to prevent traversal
-  const filename = path.basename(req.params.filename);
+router.get('/single/:filename', async (req: Request, res: Response) => {
+  const filename = path.basename(req.params.filename || '');
 
   if (!filename || filename.startsWith('.')) {
     res.status(400).json({ error: 'Invalid filename' });
@@ -18,15 +27,14 @@ router.get('/single/:filename', (req: Request, res: Response) => {
 
   const filePath = path.join(getUploadsDir('tracks'), filename);
 
-  if (!fs.existsSync(filePath)) {
+  if (!(await fileExists(filePath))) {
     res.status(404).json({ error: 'File not found' });
     return;
   }
 
-  // Get original name from query if provided to download with correct metadata filename
-  const downloadName = (req.query.name as string) || filename;
+  const rawName = typeof req.query.name === 'string' && req.query.name.trim() ? path.basename(req.query.name.trim()) : filename;
 
-  res.download(filePath, downloadName, (err) => {
+  res.download(filePath, rawName, (err) => {
     if (err) {
       console.error('Error sending file for download:', err);
       if (!res.headersSent) {
@@ -37,15 +45,21 @@ router.get('/single/:filename', (req: Request, res: Response) => {
 });
 
 interface BatchTrackInput {
-  filePath: string;      // Server-side relative uploaded filename (e.g. "1234-xyz.mp3")
-  title: string;
-  artist: string;
-  album: string;
-  originalName: string;  // e.g. "song.mp3"
+  filePath: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  originalName?: string;
+}
+
+function sanitizeSegment(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const cleaned = value.replace(/[\/\\?%*:|"<>\.]/g, '_').trim();
+  return cleaned || fallback;
 }
 
 // POST /api/download/batch
-router.post('/batch', (req: Request, res: Response) => {
+router.post('/batch', async (req: Request, res: Response) => {
   const { tracks } = req.body as { tracks: BatchTrackInput[] };
 
   if (!tracks || !Array.isArray(tracks) || tracks.length === 0) {
@@ -53,49 +67,81 @@ router.post('/batch', (req: Request, res: Response) => {
     return;
   }
 
-  const archive = archiver('zip', {
-    zlib: { level: 5 } // Compress level 5 (balance speed and size)
-  });
+  if (tracks.length > MAX_BATCH_TRACKS) {
+    res.status(400).json({ error: `Batch download is limited to ${MAX_BATCH_TRACKS} tracks at a time` });
+    return;
+  }
+
+  const uploadsDir = getUploadsDir('tracks');
+  const entries: Array<{ fullPath: string; zipPath: string }> = [];
+  const usedZipPaths = new Map<string, number>();
+
+  for (const track of tracks) {
+    if (!track || typeof track.filePath !== 'string') continue;
+    const safeFilePath = path.basename(track.filePath);
+    if (!safeFilePath || safeFilePath.startsWith('.')) continue;
+
+    const fullPath = path.join(uploadsDir, safeFilePath);
+    if (!(await fileExists(fullPath))) {
+      console.warn(`File not found: ${fullPath}, skipping in ZIP archive.`);
+      continue;
+    }
+
+    const ext = path.extname(safeFilePath) || (typeof track.originalName === 'string' ? path.extname(track.originalName) : '') || '.mp3';
+    const cleanArtist = sanitizeSegment(track.artist, 'Unknown Artist');
+    const cleanAlbum = sanitizeSegment(track.album, 'Unknown Album');
+    const cleanTitle = sanitizeSegment(track.title, 'Untitled Track');
+
+    const baseZipPath = `${cleanArtist}/${cleanAlbum}/${cleanTitle}`;
+    const count = usedZipPaths.get(baseZipPath) || 0;
+    usedZipPaths.set(baseZipPath, count + 1);
+    const zipPath = count === 0 ? `${baseZipPath}${ext}` : `${baseZipPath} (${count})${ext}`;
+
+    entries.push({ fullPath, zipPath });
+  }
+
+  if (entries.length === 0) {
+    res.status(404).json({ error: 'No valid files found for batch download' });
+    return;
+  }
+
+  // Audio files are already compressed; level 0 avoids burning CPU on incompressible bytes.
+  const archive = archiver('zip', { zlib: { level: 0 } });
 
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', 'attachment; filename="music_collection.zip"');
 
   archive.on('error', (err) => {
     console.error('Archiver error:', err);
-    res.status(500).send({ error: err.message });
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else {
+      res.destroy(err);
+    }
   });
 
-  // Pipe the archive output directly to the Express response stream
+  const onClose = () => {
+    if (!res.writableEnded) {
+      archive.abort();
+    }
+  };
+  res.on('close', onClose);
+
   archive.pipe(res);
 
-  const uploadsDir = getUploadsDir('tracks');
-
-  for (const track of tracks) {
-    // Sanitize filePath from client body to prevent traversal
-    const safeFilePath = path.basename(track.filePath || '');
-    if (!safeFilePath || safeFilePath.startsWith('.')) continue;
-
-    const fullPath = path.join(uploadsDir, safeFilePath);
-    
-    if (fs.existsSync(fullPath)) {
-      // Determine file extension
-      const ext = path.extname(track.filePath) || path.extname(track.originalName) || '.mp3';
-      
-      // Clean up names to prevent invalid ZIP folder characters
-      const cleanArtist = (track.artist || 'Unknown Artist').replace(/[\/\\?%*:|"<>\.]/g, '_').trim();
-      const cleanAlbum = (track.album || 'Unknown Album').replace(/[\/\\?%*:|"<>\.]/g, '_').trim();
-      const cleanTitle = (track.title || 'Untitled Track').replace(/[\/\\?%*:|"<>\.]/g, '_').trim();
-
-      // Structure folders: Artist / Album / Title.ext
-      const zipPath = `${cleanArtist}/${cleanAlbum}/${cleanTitle}${ext}`;
-      
-      archive.file(fullPath, { name: zipPath });
-    } else {
-      console.warn(`File not found: ${fullPath}, skipping in ZIP archive.`);
-    }
+  for (const entry of entries) {
+    archive.file(entry.fullPath, { name: entry.zipPath });
   }
 
-  archive.finalize();
+  try {
+    await archive.finalize();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to finalize ZIP archive' });
+    }
+  } finally {
+    res.off('close', onClose);
+  }
 });
 
 export default router;

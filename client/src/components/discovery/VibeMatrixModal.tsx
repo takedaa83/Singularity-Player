@@ -13,22 +13,33 @@ export const VibeMatrixModal: React.FC<VibeMatrixModalProps> = ({ isOpen, onClos
   const [isGenerating, setIsGenerating] = useState(false);
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
-  const currentTrack = usePlayerStore((s) => s.currentTrack);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const setVibeMatrixCoords = usePlayerStore((s) => s.setVibeMatrixCoords);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.buttons !== 1 && e.type !== 'pointerdown') return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const rawX = (e.clientX - rect.left) / rect.width; // 0 to 1
-    const rawY = (e.clientY - rect.top) / rect.height; // 0 to 1
+    if (!rect.width || !rect.height) return;
+    const rawX = (e.clientX - rect.left) / rect.width;
+    const rawY = (e.clientY - rect.top) / rect.height;
 
     const x = Math.max(-1, Math.min(1, rawX * 2 - 1));
-    const y = Math.max(-1, Math.min(1, -(rawY * 2 - 1))); // Invert Y so top is positive
+    const y = Math.max(-1, Math.min(1, -(rawY * 2 - 1)));
 
-    setCoords({ x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) });
+    const nextX = Number(x.toFixed(2));
+    const nextY = Number(y.toFixed(2));
+    setCoords((prev) => (prev.x === nextX && prev.y === nextY ? prev : { x: nextX, y: nextY }));
   };
 
   const handleGenerateVibeQueue = async () => {
@@ -85,8 +96,17 @@ export const VibeMatrixModal: React.FC<VibeMatrixModalProps> = ({ isOpen, onClos
   };
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-xl flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-xl w-full shadow-2xl relative flex flex-col space-y-6">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Interactive Vibe Matrix"
+      onClick={onClose}
+      className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-xl flex items-center justify-center p-4 animate-in fade-in duration-200"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-xl w-full shadow-2xl relative flex flex-col space-y-6"
+      >
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">

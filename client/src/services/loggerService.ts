@@ -19,9 +19,12 @@ export interface LogEntry {
 type LogListener = (logs: LogEntry[]) => void;
 
 class LoggerService {
-  private logs: LogEntry[] = [];
-  private maxLogs = 1500;
+  private readonly maxLogs = 1000;
+  private buffer: (LogEntry | undefined)[] = new Array(1000);
+  private writeIndex = 0;
+  private count = 0;
   private listeners = new Set<LogListener>();
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private originalConsole = {
     log: console.log,
     warn: console.warn,
@@ -56,70 +59,57 @@ class LoggerService {
     return 'system';
   }
 
+  private formatArgument(arg: any): string {
+    if (arg === null) return 'null';
+    if (arg === undefined) return 'undefined';
+    if (arg instanceof Error) {
+      return `${arg.name}: ${arg.message}${arg.stack ? `\n${arg.stack}` : ''}`;
+    }
+    if (typeof arg === 'string') return arg;
+    if (typeof arg === 'number' || typeof arg === 'boolean') return String(arg);
+    if (typeof arg === 'object') {
+      try {
+        const str = JSON.stringify(arg, (_k, v) => {
+          if (v instanceof Error) {
+            return { name: v.name, message: v.message };
+          }
+          return v;
+        });
+        if (!str || str === '{}') return Object.prototype.toString.call(arg);
+        return str.length > 500 ? `${str.slice(0, 500)}…` : str;
+      } catch {
+        return Object.prototype.toString.call(arg);
+      }
+    }
+    return String(arg);
+  }
+
   public initConsoleHook() {
     if (this.isHooked || typeof window === 'undefined') return;
     this.isHooked = true;
 
-    const formatArgument = (arg: any): string => {
-      if (arg === null) return 'null';
-      if (arg === undefined) return 'undefined';
-      if (arg instanceof Error) {
-        return `${arg.name}: ${arg.message}${arg.stack ? `\n${arg.stack}` : ''}`;
-      }
-      if (typeof arg === 'object') {
-        try {
-          // If object contains error property or message
-          if (arg.message || arg.error || arg.status) {
-            return JSON.stringify(arg, null, 2);
-          }
-          const str = JSON.stringify(arg, (k, v) => {
-            if (v instanceof Error) {
-              return { name: v.name, message: v.message, stack: v.stack };
-            }
-            return v;
-          });
-          return str === '{}' ? Object.prototype.toString.call(arg) : str;
-        } catch {
-          return String(arg);
-        }
-      }
-      return String(arg);
-    };
-
     const capture = (level: LogLevel, originalFn: Function, args: any[]) => {
-      // Always execute original console function
       originalFn.apply(console, args);
 
       try {
         const firstArg = args[0];
         let tag = 'APP';
-        let message = '';
-
         if (typeof firstArg === 'string') {
           const match = firstArg.match(/^\[(.*?)\]/);
-          if (match) {
-            tag = match[1];
-            message = args.map(formatArgument).join(' ');
-          } else {
-            message = args.map(formatArgument).join(' ');
-          }
-        } else {
-          message = args.map(formatArgument).join(' ');
+          if (match) tag = match[1];
         }
+        const message = args.map((a) => this.formatArgument(a)).join(' ');
+        const category = this.detectCategory(`${tag} ${message}`);
 
-        const category = this.detectCategory(tag + ' ' + message);
-
-        const entry: LogEntry = {
+        // Do not retain raw object references (prevents GC pinning)
+        this.pushLog({
           id: Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
           timestamp: Date.now(),
           level,
           category,
           tag,
           message,
-          data: args.length > 1 ? args.slice(1) : undefined,
-        };
-
-        this.pushLog(entry);
+        });
       } catch {
         // Fallback silently if formatting fails
       }
@@ -132,34 +122,50 @@ class LoggerService {
     console.debug = (...args) => capture('debug', this.originalConsole.debug, args);
   }
 
+  public unhook() {
+    if (!this.isHooked) return;
+    this.isHooked = false;
+    console.log = this.originalConsole.log;
+    console.info = this.originalConsole.info;
+    console.warn = this.originalConsole.warn;
+    console.error = this.originalConsole.error;
+    console.debug = this.originalConsole.debug;
+  }
+
   private pushLog(entry: LogEntry) {
-    this.logs.push(entry);
-    if (this.logs.length > this.maxLogs) {
-      this.logs.shift();
-    }
-    this.notify();
+    this.buffer[this.writeIndex] = entry;
+    this.writeIndex = (this.writeIndex + 1) % this.maxLogs;
+    if (this.count < this.maxLogs) this.count++;
+    this.scheduleNotify();
   }
 
   public addSystemLog(category: LogCategory, level: LogLevel, message: string, data?: any) {
-    const entry: LogEntry = {
+    this.pushLog({
       id: Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
       timestamp: Date.now(),
       level,
       category,
       tag: 'SYSTEM',
       message,
-      data,
-    };
-    this.pushLog(entry);
+      data: data !== undefined ? this.formatArgument(data) : undefined,
+    });
   }
 
   public getLogs(): LogEntry[] {
-    return [...this.logs];
+    if (this.count === 0) return [];
+    const result: LogEntry[] = new Array(this.count);
+    const start = this.count < this.maxLogs ? 0 : this.writeIndex;
+    for (let i = 0; i < this.count; i++) {
+      result[i] = this.buffer[(start + i) % this.maxLogs] as LogEntry;
+    }
+    return result;
   }
 
   public clear() {
-    this.logs = [];
-    this.notify();
+    this.buffer = new Array(this.maxLogs);
+    this.writeIndex = 0;
+    this.count = 0;
+    this.scheduleNotify();
   }
 
   public subscribe(listener: LogListener): () => void {
@@ -170,7 +176,16 @@ class LoggerService {
     };
   }
 
+  private scheduleNotify() {
+    if (this.listeners.size === 0 || this.notifyTimer !== null) return;
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null;
+      this.notify();
+    }, 100);
+  }
+
   private notify() {
+    if (this.listeners.size === 0) return;
     const copy = this.getLogs();
     for (const listener of this.listeners) {
       try {

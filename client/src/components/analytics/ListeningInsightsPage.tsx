@@ -1,18 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Box, Typography, Card, CardContent, Grid, Button, Divider, LinearProgress } from '@mui/material';
-import { PlayCircle, Award, Calendar, Music, Sparkles, Clock, Heart, Disc } from 'lucide-react';
-import { useLibraryDB } from '../../hooks/useLibraryDB';
-import { Track, PlaySession } from '../../types';
+import { Box, Typography, Card, CardContent, Grid, LinearProgress } from '@mui/material';
+import { PlayCircle, Award, Calendar, Music, Sparkles, Clock, Disc } from 'lucide-react';
+import { Track } from '../../types';
 import { tokens } from '../../theme/muiTheme';
 import { ViewHeader } from '../ui/ViewHeader';
 import { api } from '../../utils/api';
 
 export const ListeningInsightsPage: React.FC = () => {
-  const { getAllTracks, recordPlaySession } = useLibraryDB();
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
     totalHours: 0,
     totalPlays: 0,
+    completedPlays: 0,
     uniqueArtists: 0,
     uniqueTracks: 0,
     streak: 0,
@@ -21,125 +20,135 @@ export const ListeningInsightsPage: React.FC = () => {
     genres: [] as { name: string; count: number; percentage: number }[],
   });
 
-  const loadAnalytics = async () => {
-    setLoading(true);
-    try {
-      const db = await import('../../lib/db').then((m) => m.initDB());
-      const tracks = await db.getAll('tracks');
-      const sessions = await db.getAll('playSessions');
-      const favorites = await db.getAll('favorites');
+  useEffect(() => {
+    let cancelled = false;
 
-      if (sessions.length === 0) {
-        setLoading(false);
-        return;
-      }
+    const loadAnalytics = async () => {
+      setLoading(true);
+      try {
+        const db = await import('../../lib/db').then((m) => m.initDB());
+        const [tracks, sessions] = await Promise.all([
+          db.getAll('tracks'),
+          db.getAll('playSessions'),
+        ]);
+        if (cancelled) return;
 
-      // 1. Total hours & plays
-      const totalSeconds = sessions.reduce((sum, s) => sum + s.duration, 0);
-      const totalHours = Math.round((totalSeconds / 3600) * 10) / 10;
-      const totalPlays = sessions.filter((s) => s.completed).length;
-
-      // Map track id to Track
-      const trackMap = new Map<string, Track>();
-      for (const t of tracks) trackMap.set(t.id, t);
-
-      // 2. Group sessions by track
-      const trackCounts = new Map<string, number>();
-      const artistStats = new Map<string, { count: number; duration: number }>();
-      const genreCounts = new Map<string, number>();
-      const uniqueArtists = new Set<string>();
-      const uniqueTracks = new Set<string>();
-
-      for (const s of sessions) {
-        const track = trackMap.get(s.trackId);
-        if (!track) continue;
-
-        uniqueTracks.add(s.trackId);
-        if (track.artist) {
-          uniqueArtists.add(track.artist);
-          const aStat = artistStats.get(track.artist) || { count: 0, duration: 0 };
-          aStat.count += 1;
-          aStat.duration += s.duration;
-          artistStats.set(track.artist, aStat);
+        if (sessions.length === 0) {
+          setLoading(false);
+          return;
         }
 
-        if (track.genre) {
-          genreCounts.set(track.genre, (genreCounts.get(track.genre) || 0) + 1);
+        // 1. Total hours & plays (include partial sessions so insights populate accurately)
+        const totalSeconds = sessions.reduce((sum, s) => sum + s.duration, 0);
+        const totalHours = Math.round((totalSeconds / 3600) * 10) / 10;
+        const totalPlays = sessions.length;
+        const completedPlays = sessions.filter((s) => s.completed).length;
+
+        // Map track id to Track
+        const trackMap = new Map<string, Track>();
+        for (const t of tracks) trackMap.set(t.id, t);
+
+        // 2. Group sessions by track
+        const trackCounts = new Map<string, number>();
+        const artistStats = new Map<string, { count: number; duration: number }>();
+        const genreCounts = new Map<string, number>();
+        const uniqueArtists = new Set<string>();
+        const uniqueTracks = new Set<string>();
+
+        for (const s of sessions) {
+          const track = trackMap.get(s.trackId);
+          if (!track) continue;
+
+          uniqueTracks.add(s.trackId);
+          if (track.artist) {
+            uniqueArtists.add(track.artist);
+            const aStat = artistStats.get(track.artist) || { count: 0, duration: 0 };
+            aStat.count += 1;
+            aStat.duration += s.duration;
+            artistStats.set(track.artist, aStat);
+          }
+
+          if (track.genre) {
+            genreCounts.set(track.genre, (genreCounts.get(track.genre) || 0) + 1);
+          }
+
+          trackCounts.set(s.trackId, (trackCounts.get(s.trackId) || 0) + 1);
         }
 
-        trackCounts.set(s.trackId, (trackCounts.get(s.trackId) || 0) + 1);
-      }
+        // Top Tracks
+        const topTracks = Array.from(trackCounts.entries())
+          .map(([id, count]) => ({ track: trackMap.get(id)!, count }))
+          .filter((item) => !!item.track)
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
 
-      // Top Tracks
-      const topTracks = Array.from(trackCounts.entries())
-        .map(([id, count]) => ({ track: trackMap.get(id)!, count }))
-        .filter((item) => !!item.track)
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
+        // Top Artists
+        const topArtists = Array.from(artistStats.entries())
+          .map(([artist, data]) => ({ artist, count: data.count, duration: Math.round(data.duration / 60) }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
 
-      // Top Artists
-      const topArtists = Array.from(artistStats.entries())
-        .map(([artist, data]) => ({ artist, count: data.count, duration: Math.round(data.duration / 60) }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
+        // Genre Distribution
+        const totalGenresCount = Array.from(genreCounts.values()).reduce((sum, c) => sum + c, 0) || 1;
+        const genres = Array.from(genreCounts.entries())
+          .map(([name, count]) => ({
+            name,
+            count,
+            percentage: Math.round((count / totalGenresCount) * 100),
+          }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
 
-      // Genre Distribution
-      const totalGenresCount = Array.from(genreCounts.values()).reduce((sum, c) => sum + c, 0) || 1;
-      const genres = Array.from(genreCounts.entries())
-        .map(([name, count]) => ({
-          name,
-          count,
-          percentage: Math.round((count / totalGenresCount) * 100),
-        }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5);
+        // 3. Listening Streak using DST-safe integer UTC day numbers from local calendar dates
+        const dayNumbers = new Set<number>();
+        for (const s of sessions) {
+          const d = new Date(s.startTime);
+          const dayNum = Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
+          dayNumbers.add(dayNum);
+        }
+        const sortedDays = Array.from(dayNumbers).sort((a, b) => a - b);
 
-      // 3. Listening Streak (consecutive days)
-      const daySet = new Set<string>();
-      for (const s of sessions) {
-        daySet.add(new Date(s.startTime).toDateString());
-      }
-      const sortedDays = Array.from(daySet).map((d) => new Date(d).getTime()).sort((a, b) => a - b);
-      
-      let streak = 0;
-      let currentStreak = 0;
-      let prevTime = 0;
+        let streak = 0;
+        let currentStreak = 0;
+        let prevDay: number | null = null;
 
-      for (const time of sortedDays) {
-        if (prevTime === 0) {
-          currentStreak = 1;
-        } else {
-          const diffDays = Math.round((time - prevTime) / (1000 * 60 * 60 * 24));
-          if (diffDays === 1) {
+        for (const day of sortedDays) {
+          if (prevDay === null) {
+            currentStreak = 1;
+          } else if (day - prevDay === 1) {
             currentStreak++;
-          } else if (diffDays > 1) {
+          } else if (day - prevDay > 1) {
             streak = Math.max(streak, currentStreak);
             currentStreak = 1;
           }
+          prevDay = day;
         }
-        prevTime = time;
+        streak = Math.max(streak, currentStreak);
+
+        if (!cancelled) {
+          setStats({
+            totalHours,
+            totalPlays,
+            completedPlays,
+            uniqueArtists: uniqueArtists.size,
+            uniqueTracks: uniqueTracks.size,
+            streak,
+            topTracks,
+            topArtists,
+            genres,
+          });
+        }
+      } catch (e) {
+        console.error('Failed to load analytics page:', e);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      streak = Math.max(streak, currentStreak);
+    };
 
-      setStats({
-        totalHours,
-        totalPlays,
-        uniqueArtists: uniqueArtists.size,
-        uniqueTracks: uniqueTracks.size,
-        streak,
-        topTracks,
-        topArtists,
-        genres,
-      });
-    } catch (e) {
-      console.error('Failed to load analytics page:', e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
     loadAnalytics();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
@@ -190,9 +199,14 @@ export const ListeningInsightsPage: React.FC = () => {
                   <CardContent sx={{ p: 2 }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, color: tokens.colors.primary }}>
                       <PlayCircle size={16} />
-                      <Typography variant="caption" sx={{ textTransform: 'uppercase', letterSpacing: 0.5, fontWeight: 600 }}>Completed Plays</Typography>
+                      <Typography variant="caption" sx={{ textTransform: 'uppercase', letterSpacing: 0.5, fontWeight: 600 }}>Total Plays</Typography>
                     </Box>
                     <Typography variant="h4" sx={{ fontWeight: 800 }}>{stats.totalPlays}</Typography>
+                    {stats.completedPlays !== stats.totalPlays && (
+                      <Typography variant="caption" sx={{ color: tokens.colors.textTertiary }}>
+                        {stats.completedPlays} completed
+                      </Typography>
+                    )}
                   </CardContent>
                 </Card>
               </Grid>
@@ -240,7 +254,9 @@ export const ListeningInsightsPage: React.FC = () => {
                       {api.coverUrl(item.track.coverArtUrl, item.track.videoId) && (
                         <Box 
                           component="img" 
-                          src={api.coverUrl(item.track.coverArtUrl, item.track.videoId)!} 
+                          src={api.coverUrl(item.track.coverArtUrl, item.track.videoId)!}
+                          loading="lazy"
+                          decoding="async"
                           onError={(e: any) => {
                             const target = e.currentTarget;
                             if (item.track.videoId && target.src !== `https://i.ytimg.com/vi/${item.track.videoId}/hqdefault.jpg`) {

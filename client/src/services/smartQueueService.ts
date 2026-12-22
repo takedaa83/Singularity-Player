@@ -399,10 +399,18 @@ export const SmartQueueService = {
       finalQueueTracks.map((t) => `${t.artist} - ${t.title}`)
     );
 
-    // ─── ATOMIC DB TRANSACTION ──────────────────────────────────────────────
+    // ─── ATOMIC DB TRANSACTION (never overwrite existing user stats/lyrics) ─
     try {
       const tx = db.transaction('tracks', 'readwrite');
-      await Promise.all([...finalQueueTracks.map((t) => tx.store.put(t)), tx.done]);
+      await Promise.all([
+        ...finalQueueTracks.map(async (t) => {
+          const existing = await tx.store.get(t.id);
+          if (!existing) {
+            await tx.store.put(t);
+          }
+        }),
+        tx.done,
+      ]);
     } catch (dbErr) {
       console.warn('[SmartQueueEngine] DB track put failed silently:', dbErr);
     }

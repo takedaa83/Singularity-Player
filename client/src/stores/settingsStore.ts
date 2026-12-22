@@ -1,7 +1,10 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import { UserSettings, DEFAULT_USER_SETTINGS } from '../types';
 import { usePlayerStore } from './playerStore';
+import { createDebouncedStorage } from '../utils/debouncedStorage';
+
+const debouncedStorage = createJSONStorage(() => createDebouncedStorage(250));
 
 interface SettingsStore {
   settings: UserSettings;
@@ -46,22 +49,25 @@ export const useSettingsStore = create<SettingsStore>()(
 
       resetSettings: () => {
         set({ settings: { ...DEFAULT_USER_SETTINGS } });
-        
-        // Also reset the player state equivalents
-        const playerState = usePlayerStore.getState();
-        playerState.setVolume(DEFAULT_USER_SETTINGS.volume);
-        usePlayerStore.setState({ shuffle: DEFAULT_USER_SETTINGS.shuffle });
-        playerState.setRepeat(DEFAULT_USER_SETTINGS.repeat);
-        playerState.setCrossfadeDuration(DEFAULT_USER_SETTINGS.crossfadeDuration);
-        playerState.setPlaybackSpeed(DEFAULT_USER_SETTINGS.playbackSpeed);
-        playerState.setEqualizerBands(DEFAULT_USER_SETTINGS.eqBands);
-        playerState.setSpatialAudioEnabled(DEFAULT_USER_SETTINGS.spatialAudioEnabled);
-        playerState.setSpatialAudioConfig(DEFAULT_USER_SETTINGS.spatialAudioConfig);
-        playerState.setStreamingQuality('high');
+
+        // Batch all playerStore resets into a single state update
+        usePlayerStore.setState({
+          volume: DEFAULT_USER_SETTINGS.volume,
+          isMuted: DEFAULT_USER_SETTINGS.volume === 0,
+          shuffle: DEFAULT_USER_SETTINGS.shuffle,
+          repeat: DEFAULT_USER_SETTINGS.repeat,
+          crossfadeDuration: DEFAULT_USER_SETTINGS.crossfadeDuration,
+          playbackSpeed: DEFAULT_USER_SETTINGS.playbackSpeed,
+          equalizerBands: [...DEFAULT_USER_SETTINGS.eqBands],
+          spatialAudioEnabled: DEFAULT_USER_SETTINGS.spatialAudioEnabled,
+          spatialAudioConfig: { ...DEFAULT_USER_SETTINGS.spatialAudioConfig },
+          streamingQuality: 'high',
+        });
       },
     }),
     {
       name: 'singularity-settings',
+      storage: debouncedStorage,
     }
   )
 );
